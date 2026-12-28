@@ -1540,7 +1540,15 @@ export class GameTable {
           this.legalMoves,
           this.pieces,
           this.rules,
-          this.activeColorIdx
+          this.activeColorIdx,
+          this.tornados,
+          {
+            dice: this.lastRoll ?? undefined,
+            consecutiveSixes: this.consecutiveSixes,
+            lastMovedPieceId: this.lastMovedPieceIdByColor.get(this.activeColorIdx) ?? null,
+            activeColors: this.activeColors,
+            rankings: this.rankings
+          }
         );
         this.performMove(chosen);
       }

@@ -15,7 +15,14 @@ import type {
   Piece,
   RulesConfig
 } from "../shared/types.js";
+import {
+  chooseLegacyAiMove,
+  chooseSmartAiMove,
+  type AiMoveContext
+} from "./aiEngine.js";
 import { resolveTornadoTrigger, type RngFn } from "./tornadoEngine.js";
+
+export { chooseLegacyAiMove, chooseSmartAiMove, type AiMoveContext };
 
 export function clonePieces(pieces: Piece[]): Piece[] {
   return pieces.map((p) => ({ ...p }));
@@ -901,37 +908,12 @@ export function chooseAiMove(
   moves: LegalMoveOption[],
   pieces: Piece[],
   rules: RulesConfig,
-  _colorIdx: ColorIdx
+  colorIdx: ColorIdx,
+  tornados: ActiveTornado[] = [],
+  context: AiMoveContext = {}
 ): LegalMoveOption {
-  let best = moves[0];
-  let bestScore = -Infinity;
-
-  for (const m of moves) {
-    let score = 0;
-    const rep = pieces.find((p) => p.id === m.pieceIds[0]);
-
-    if (m.willGoal) score += 100;
-    if (m.willFly) score += 60;
-    if (m.willCapture) score += 45;
-    if (m.willJump) score += 35;
-    if (m.kind === "takeoff") score += 30;
-    if (rep && rep.state === "launch") score += 25;
-    if (m.kind === "move_stack" && (m.willGoal || m.willFly || m.willJump || m.willCapture)) {
-      score += 18;
-    }
-    if (m.willBounce) score -= 10;
-    if (m.willHitTornado) {
-      score -= rules.tornado.effect === "back_to_hangar" ? 40 : 15;
-    }
-    if (rep && rep.relStep > 0) {
-      score += rep.relStep * 0.2;
-    }
-
-    if (score > bestScore) {
-      bestScore = score;
-      best = m;
-    }
+  if (rules.aiLevel === "casual") {
+    return chooseLegacyAiMove(moves, pieces, rules, colorIdx);
   }
-
-  return best;
+  return chooseSmartAiMove(moves, pieces, rules, colorIdx, tornados, context);
 }

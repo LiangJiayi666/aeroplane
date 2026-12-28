@@ -20,6 +20,10 @@ export type WinEndMode = "first_winner" | "play_until_last";
 
 export type AnimationSpeed = "normal" | "fast";
 
+export type AiLevel = "casual" | "smart" | "master";
+
+export type AiStyle = "balanced" | "aggressive" | "defensive";
+
 export type TornadoSpawnMode = "fixed_rounds" | "random_range" | "probability";
 
 export type TornadoDurationMode = "fixed" | "random_range" | "permanent";
@@ -73,6 +77,8 @@ export interface RulesConfig {
   piecesToWin: number; // 2, 3, or 4
   winEndMode: WinEndMode;
   animationSpeed: AnimationSpeed;
+  aiLevel: AiLevel;
+  aiStyle: AiStyle;
   tornado: TornadoConfig;
 }
 

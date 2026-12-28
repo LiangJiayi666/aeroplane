@@ -13,8 +13,11 @@ import type {
   RulesConfig
 } from "../shared/types.js";
 import { GameTable, rollCryptoDice } from "./gameTable.js";
-import { cloneRules, getDefaultPreset } from "./presetsStore.js";
+import { cloneRules, getDefaultPreset, sanitizeRules } from "./presetsStore.js";
 import {
+  chooseAiMove,
+  chooseLegacyAiMove,
+  chooseSmartAiMove,
   computeLegalMoves,
   createInitialPieces,
   executeMove,
@@ -1139,4 +1142,218 @@ test("gameTable: archives completed and mid-game restarted matches into matchHis
   assert.equal(hist[1].matchId, match1Id);
   assert.equal(hist[1].endReason, "completed");
   assert.equal(table.getAllMatchHistoryRecords().length, 2);
+});
+
+// ===== 7. AI Engine & Rules Sanitization =====
+test("sanitizeRules: aiLevel & aiStyle defaults, valid values, and backward compatibility", () => {
+  // Old last-rules.json missing aiLevel / aiStyle
+  const legacyPatch = { takeoffRolls: [5, 6] } as Partial<RulesConfig>;
+  const hydrated = sanitizeRules(legacyPatch);
+  assert.equal(hydrated.aiLevel, "master");
+  assert.equal(hydrated.aiStyle, "balanced");
+
+  // Invalid values safely fall back to base defaults
+  const bad = sanitizeRules({
+    aiLevel: "godmode" as RulesConfig["aiLevel"],
+    aiStyle: "chaotic" as RulesConfig["aiStyle"]
+  });
+  assert.equal(bad.aiLevel, "master");
+  assert.equal(bad.aiStyle, "balanced");
+
+  // Valid custom values are preserved
+  const custom = sanitizeRules({ aiLevel: "smart", aiStyle: "defensive" });
+  assert.equal(custom.aiLevel, "smart");
+  assert.equal(custom.aiStyle, "defensive");
+});
+
+test("aiEngine: precious [6] takeoff priority and avoiding unnecessary extra takeoff", () => {
+  // Case A: Only 1 plane out, piecesToWin=4, [6]-only takeoff -> take off!
+  {
+    const rules = baseRules({
+      takeoffRolls: [6],
+      piecesToWin: 4,
+      enableJump: false,
+      enableFlight: false,
+      aiLevel: "master",
+      aiStyle: "balanced"
+    });
+    const pieces = [
+      makePiece(0, 0, "track", 10),
+      makePiece(0, 1, "hangar", -2),
+      makePiece(0, 2, "hangar", -2),
+      makePiece(0, 3, "hangar", -2),
+      makePiece(2, 0, "hangar", -2)
+    ];
+    const moves = computeLegalMoves(pieces, 0, 6, rules, []);
+    const chosen = chooseSmartAiMove(moves, pieces, rules, 0, [], { dice: 6 });
+    assert.equal(chosen.kind, "takeoff", "With only 1 piece out and scarce [6], AI must take off");
+  }
+
+  // Case B: Already have 2 planes out with piecesToWin=2 -> save the 6 for advancing runners!
+  {
+    const rules = baseRules({
+      takeoffRolls: [6],
+      piecesToWin: 2,
+      enableJump: false,
+      enableFlight: false,
+      aiLevel: "master",
+      aiStyle: "balanced"
+    });
+    const pieces = [
+      makePiece(0, 0, "track", 20),
+      makePiece(0, 1, "track", 30),
+      makePiece(0, 2, "hangar", -2),
+      makePiece(0, 3, "hangar", -2),
+      makePiece(2, 0, "hangar", -2)
+    ];
+    const moves = computeLegalMoves(pieces, 0, 6, rules, []);
+    const chosen = chooseSmartAiMove(moves, pieces, rules, 0, [], { dice: 6 });
+    assert.notEqual(chosen.kind, "takeoff", "With piecesToWin=2 and 2 already active, should not waste 6 on a 3rd plane");
+  }
+});
+
+test("aiEngine: refuses suicide into enemy 2-stack while legacy AI crashes", () => {
+  const rules = baseRules({
+    stackEnabled: true,
+    stackCombat: "majority_or_mutual",
+    enableJump: false,
+    enableFlight: false,
+    aiLevel: "master",
+    aiStyle: "balanced"
+  });
+  const enemyRing = relStepToRingIndex(0, 10);
+  const blueRel = ringIndexToRelStep(2, enemyRing)!;
+  const pieces = [
+    makePiece(0, 0, "track", 7),  // rolling 3 hits enemy 2-stack at 10 -> REPELLED suicide!
+    makePiece(0, 1, "track", 25), // safe alternative move: 25 -> 28
+    makePiece(2, 0, "track", blueRel),
+    makePiece(2, 1, "track", blueRel)
+  ];
+  const moves = computeLegalMoves(pieces, 0, 3, rules, []);
+  const legacyPick = chooseLegacyAiMove(moves, pieces, rules, 0);
+  assert.equal(legacyPick.pieceIds[0], "red_0", "Legacy AI blindly rewards suicidal willCapture");
+
+  const smartPick = chooseSmartAiMove(moves, pieces, { ...rules, aiLevel: "smart" }, 0, [], { dice: 3 });
+  assert.equal(smartPick.pieceIds[0], "red_1", "Smart AI must refuse suicide into 2-stack");
+
+  const masterPick = chooseSmartAiMove(moves, pieces, rules, 0, [], { dice: 3 });
+  assert.equal(masterPick.pieceIds[0], "red_1", "Master AI must refuse suicide into 2-stack");
+});
+
+test("aiEngine: avoids home[2] air-capture under opposite-color flight threat", () => {
+  const rules = baseRules({
+    enableAirCapture: true,
+    enableFlight: true,
+    enableJump: false,
+    aiLevel: "master",
+    aiStyle: "balanced"
+  });
+  const pieces = [
+    makePiece(0, 0, "home", 51),  // roll 2 lands on home[2] (53) -> exposed to blue's 18->30 fly!
+    makePiece(0, 1, "home", 52),  // roll 2 lands safely on home[3] (54)!
+    makePiece(2, 0, "track", 15)  // blue at 15 can roll 3 -> 18 -> fly 30 (air captures red home[2]!)
+  ];
+  const moves = computeLegalMoves(pieces, 0, 2, rules, []);
+  const chosen = chooseAiMove(moves, pieces, rules, 0, [], {
+    dice: 2,
+    activeColors: [0, 2]
+  });
+  assert.equal(chosen.pieceIds[0], "red_1", "Master AI should avoid parking on home[2] under air-capture threat");
+});
+
+test("aiEngine: piecesToWin=2 focuses on top-2 runners over lagging 3rd piece", () => {
+  const rules = baseRules({
+    piecesToWin: 2,
+    enableJump: false,
+    enableFlight: false,
+    aiLevel: "master",
+    aiStyle: "balanced"
+  });
+  const pieces = [
+    makePiece(0, 0, "track", 35), // top-2 runner
+    makePiece(0, 1, "track", 32), // top-2 runner
+    makePiece(0, 2, "track", 5),  // lagging 3rd piece (not needed!)
+    makePiece(2, 0, "hangar", -2)
+  ];
+  const moves = computeLegalMoves(pieces, 0, 3, rules, []);
+  const chosen = chooseSmartAiMove(moves, pieces, rules, 0, [], { dice: 3 });
+  assert.ok(
+    chosen.pieceIds[0] === "red_0" || chosen.pieceIds[0] === "red_1",
+    `Expected top-2 runner, got ${chosen.pieceIds[0]}`
+  );
+});
+
+test("aiEngine: early tornado positive EV vs late tornado negative EV (random_ring)", () => {
+  const rules = baseRules({
+    enableJump: false,
+    enableFlight: false,
+    aiLevel: "master",
+    aiStyle: "balanced",
+    tornado: {
+      enabled: true,
+      effect: "random_ring",
+      triggerOn: "land",
+      triggerLandingEffects: false
+    }
+  });
+
+  // Early game: red_0 at step 1 can hit tornado at step 4 (mean teleport ~25.5 => huge +EV!)
+  {
+    const tRing = relStepToRingIndex(0, 4);
+    const tornados: ActiveTornado[] = [{ id: "t1", ringIndex: tRing, remainingRounds: null, source: "initial" }];
+    const pieces = [
+      makePiece(0, 0, "track", 1),
+      makePiece(0, 1, "track", 20),
+      makePiece(2, 0, "hangar", -2)
+    ];
+    const moves = computeLegalMoves(pieces, 0, 3, rules, tornados);
+    const chosen = chooseSmartAiMove(moves, pieces, rules, 0, tornados, { dice: 3 });
+    assert.equal(chosen.pieceIds[0], "red_0", "Early-game piece should take positive-EV random_ring tornado");
+  }
+
+  // Late game: red_0 at step 42 would hit tornado at step 45 (mean teleport ~25.5 => huge -EV!)
+  {
+    const tRing = relStepToRingIndex(0, 45);
+    const tornados: ActiveTornado[] = [{ id: "t2", ringIndex: tRing, remainingRounds: null, source: "initial" }];
+    const pieces = [
+      makePiece(0, 0, "track", 42),
+      makePiece(0, 1, "track", 20),
+      makePiece(2, 0, "hangar", -2)
+    ];
+    const moves = computeLegalMoves(pieces, 0, 3, rules, tornados);
+    const chosen = chooseSmartAiMove(moves, pieces, rules, 0, tornados, { dice: 3 });
+    assert.equal(chosen.pieceIds[0], "red_1", "Late-game piece must avoid negative-EV random_ring tornado");
+  }
+});
+
+test("aiEngine: consecutiveSixes===2 with return_last_piece protects advanced leader", () => {
+  const rules = baseRules({
+    takeoffRolls: [6],
+    extraRollOnSix: true,
+    threeSixesPenalty: "return_last_piece",
+    piecesToWin: 4,
+    enableJump: false,
+    enableFlight: false,
+    aiLevel: "master",
+    aiStyle: "balanced"
+  });
+  const pieces = [
+    makePiece(0, 0, "track", 44), // valuable leader (44 + 6 = 50, NOT goal yet!)
+    makePiece(0, 1, "track", 4),  // cheap piece (good sacrifice shield!)
+    makePiece(0, 2, "track", 10),
+    makePiece(0, 3, "track", 15),
+    makePiece(2, 0, "hangar", -2)
+  ];
+  const moves = computeLegalMoves(pieces, 0, 6, rules, []);
+  const chosen = chooseSmartAiMove(moves, pieces, rules, 0, [], {
+    dice: 6,
+    consecutiveSixes: 2,
+    lastMovedPieceId: "red_0"
+  });
+  assert.notEqual(
+    chosen.pieceIds[0],
+    "red_0",
+    "At consecutiveSixes===2 with return_last_piece, should shield the relStep=44 leader by moving a cheaper piece"
+  );
+  assert.equal(chosen.pieceIds[0], "red_1", "Should pick the cheapest piece red_1 as shield");
 });
