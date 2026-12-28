@@ -23,7 +23,7 @@ export interface BoardSvgProps {
   tornados: ActiveTornado[];
   isSetup: boolean;
   viewColor: ColorIdx;
-  autoRotate: boolean;
+  rotationDeg: number;
   legalMoves: LegalMoveOption[];
   isMyTurnToMove: boolean;
   hoveredMoveId: string | null;
@@ -358,7 +358,7 @@ export function BoardSvg({
   tornados,
   isSetup,
   viewColor,
-  autoRotate,
+  rotationDeg,
   legalMoves,
   isMyTurnToMove,
   hoveredMoveId,
@@ -371,7 +371,7 @@ export function BoardSvg({
   onHoverMove,
   onClickPieceOrTile
 }: BoardSvgProps) {
-  const rotation = autoRotate ? ((4 - viewColor) * 90) % 360 : 0;
+  const rotation = ((rotationDeg % 360) + 360) % 360;
   const counterRot = -rotation;
 
   const ringNodes = useMemo(

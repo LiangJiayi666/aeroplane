@@ -636,7 +636,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
         <span><kbd>Space</kbd> 掷骰</span>
         <span><kbd>1-4</kbd> 选飞机</span>
         <span><kbd>S</kbd> 拆叠机</span>
-        <span><kbd>R</kbd> 切视角</span>
+        <span><kbd>R</kbd> 旋转90°</span>
         <span><kbd>F</kbd> 全屏</span>
       </div>
     </section>

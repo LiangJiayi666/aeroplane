@@ -53,7 +53,7 @@ export default function App() {
 
   // UI view state
   const [rulesOpen, setRulesOpen] = useState(false);
-  const [autoRotate, setAutoRotate] = useState(true);
+  const [rotateOffset, setRotateOffset] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [hoveredMoveId, setHoveredMoveId] = useState<string | null>(null);
   const [selectedStackNodeId, setSelectedStackNodeId] = useState<string | null>(null);
@@ -195,6 +195,10 @@ export default function App() {
   const isMyTurnToMove =
     isMyManualTurn && !isAnimating && state?.subPhase === "awaiting_move";
 
+  const rotateBoardCCW = () => {
+    setRotateOffset((v) => (v + 270) % 360);
+  };
+
   // Desktop keyboard controls (ignored when typing inside inputs/selects/textareas)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -224,10 +228,10 @@ export default function App() {
 
       const keyLower = e.key.toLowerCase();
 
-      // R: Toggle board perspective
+      // R: Rotate board 90 degrees counter-clockwise
       if (keyLower === "r") {
         e.preventDefault();
-        setAutoRotate((v) => !v);
+        rotateBoardCCW();
         return;
       }
 
@@ -533,17 +537,15 @@ export default function App() {
             )}
           </div>
 
-          {/* Perspective toggle */}
+          {/* Rotate board 90° counter-clockwise */}
           <button
             type="button"
-            className={`hdr-pill hdr-btn ${autoRotate ? "is-active" : ""}`}
-            onClick={() => setAutoRotate((v) => !v)}
-            title="切换棋盘视角方向 (快捷键 R)"
+            className="hdr-pill hdr-btn"
+            onClick={rotateBoardCCW}
+            title="逆时针旋转棋盘 90° (快捷键 R)"
           >
             <Compass size={14} />
-            <span className="hide-xs">
-              {autoRotate ? "视角：面向我" : "视角：全局"}
-            </span>
+            <span className="hide-xs">旋转视角</span>
           </button>
 
           {/* Fullscreen toggle */}
@@ -684,7 +686,7 @@ export default function App() {
                   tornados={displayTornados}
                   isSetup={isSetup}
                   viewColor={viewColor}
-                  autoRotate={autoRotate}
+                  rotationDeg={(((4 - viewColor) * 90) % 360 + rotateOffset) % 360}
                   legalMoves={isMyTurnToMove ? state.legalMoves : []}
                   isMyTurnToMove={isMyTurnToMove}
                   hoveredMoveId={hoveredMoveId}
