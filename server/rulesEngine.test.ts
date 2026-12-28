@@ -13,7 +13,9 @@ import type {
   AnimationEvent,
   ColorIdx,
   Piece,
-  RulesConfig
+  RulesConfig,
+  TableState,
+  WireTableState
 } from "../shared/types.js";
 import { GameTable, rollCryptoDice } from "./gameTable.js";
 import { formatMatchRecordTxt } from "./historyStore.js";
@@ -1776,4 +1778,86 @@ test("computeLegalMoves: truncates previewPath and toNodeId at tornado tile when
     assert.equal(mv.willCapture, false);
     assert.equal(mv.toNodeId, `ring_${tRing}`);
   }
+});
+
+test("gameTable: sends full snapshot on connect and slim delta payloads during gameplay", () => {
+  const fullSnapshots: Array<{ socketId: string; state: TableState }> = [];
+  const stateDeltas: Array<{ state: WireTableState; excludeSocketId?: string }> = [];
+  const eventStates: WireTableState[] = [];
+
+  const table = new GameTable(
+    {
+      emitState: (state, excludeSocketId) => {
+        stateDeltas.push({ state, excludeSocketId });
+      },
+      emitStateTo: (socketId, state) => {
+        fullSnapshots.push({ socketId, state });
+      },
+      emitGameEvents: (payload) => {
+        eventStates.push(payload.state);
+      },
+      emitRulesChanged: () => {},
+      emitError: () => {}
+    },
+    { persistRules: false, persistHistory: false, rollDice: () => 6 }
+  );
+
+  // 1) Connect sends full snapshot directly to new socket
+  table.onConnect("s1", "tok1", "甲");
+  assert.equal(fullSnapshots.length, 1);
+  assert.equal(fullSnapshots[0].socketId, "s1");
+  assert.ok(Array.isArray(fullSnapshots[0].state.presets));
+  assert.ok(Array.isArray(fullSnapshots[0].state.matchHistory));
+  assert.ok(Array.isArray(fullSnapshots[0].state.notation));
+  assert.ok(Array.isArray(fullSnapshots[0].state.logs));
+  assert.equal(stateDeltas[0].excludeSocketId, "s1");
+
+  table.onConnect("s2", "tok2", "乙");
+  table.onSeatClaim("s1", 0);
+  table.onSeatClaim("s2", 2);
+  table.onSeatReady("s1", true);
+  table.onSeatReady("s2", true);
+  table.onAnimDone("s1");
+  table.onAnimDone("s2");
+
+  // Clear captured arrays before active turn
+  stateDeltas.length = 0;
+  eventStates.length = 0;
+
+  // 2) Roll + move sends slim deltas (no full presets/matchHistory/notation/logs)
+  table.onGameRoll("s1");
+  assert.equal(eventStates.length, 1);
+  assert.equal(eventStates[0].presets, undefined);
+  assert.equal(eventStates[0].matchHistory, undefined);
+  assert.equal(eventStates[0].notation, undefined);
+  assert.equal(eventStates[0].logs, undefined);
+  assert.ok((eventStates[0].logsAppend?.length ?? 0) >= 1);
+
+  const mv = table.getState().legalMoves[0];
+  table.onGameMove("s1", mv.moveId);
+  assert.equal(eventStates.length, 2);
+  assert.equal(eventStates[1].presets, undefined);
+  assert.equal(eventStates[1].matchHistory, undefined);
+  assert.equal(eventStates[1].notation, undefined);
+  assert.equal(eventStates[1].logs, undefined);
+  assert.equal(eventStates[1].notationAppend?.length, 1);
+
+  // Turn flush emits slim state with no heavy arrays
+  stateDeltas.length = 0;
+  table.onAnimDone("s1");
+  table.onAnimDone("s2");
+  assert.equal(stateDeltas.length, 1);
+  assert.equal(stateDeltas[0].state.presets, undefined);
+  assert.equal(stateDeltas[0].state.matchHistory, undefined);
+  assert.equal(stateDeltas[0].state.notation, undefined);
+  assert.equal(stateDeltas[0].state.notationAppend, undefined);
+  assert.equal(stateDeltas[0].state.logs, undefined);
+
+  // 3) Restart archives match -> emits updated matchHistory + reset notation: []
+  stateDeltas.length = 0;
+  table.onRequestRestart("s1");
+  table.onRequestRestart("s2");
+  const resetState = stateDeltas[stateDeltas.length - 1].state;
+  assert.ok(Array.isArray(resetState.matchHistory) && resetState.matchHistory.length === 1);
+  assert.deepEqual(resetState.notation, []);
 });

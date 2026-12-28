@@ -23,7 +23,8 @@ import type {
   SeatState,
   TablePhase,
   TableState,
-  TurnSubPhase
+  TurnSubPhase,
+  WireTableState
 } from "../shared/types.js";
 import {
   loadMatchHistory,
@@ -55,7 +56,8 @@ import {
 } from "./tornadoEngine.js";
 
 export interface TableBroadcaster {
-  emitState: (state: TableState) => void;
+  emitState: (state: WireTableState, excludeSocketId?: string) => void;
+  emitStateTo?: (socketId: string, state: TableState) => void;
   emitGameEvents: (payload: GameEventsPayload) => void;
   emitRulesChanged: (notice: RulesChangedNotice) => void;
   emitError: (socketId: string, message: string) => void;
@@ -170,6 +172,11 @@ export class GameTable {
   private animBatchSeq = 0;
   private pendingAnimBatchId: number | null = null;
   private logSeq = 1;
+  private dirtyPresets = false;
+  private dirtyMatchHistory = false;
+  private notationResetPending = false;
+  private pendingNotationAppends: NotationEntry[] = [];
+  private pendingLogAppends: LogEntry[] = [];
 
   constructor(
     broadcaster: TableBroadcaster,
@@ -307,6 +314,7 @@ export class GameTable {
     if (this.matchHistory.length > 200) {
       this.matchHistory.splice(200);
     }
+    this.dirtyMatchHistory = true;
     this.currentMatchArchived = true;
     if (this.persistHistory) {
       try {
@@ -360,15 +368,20 @@ export class GameTable {
     colorIdx?: ColorIdx,
     kind: LogEntry["kind"] = "info"
   ): void {
-    this.logs.push({
+    const entry: LogEntry = {
       id: `log_${Date.now().toString(36)}_${this.logSeq++}`,
       timestamp: Date.now(),
       text,
       colorIdx,
       kind
-    });
+    };
+    this.logs.push(entry);
     if (this.logs.length > 80) {
       this.logs.splice(0, this.logs.length - 80);
+    }
+    this.pendingLogAppends.push({ ...entry });
+    if (this.pendingLogAppends.length > 80) {
+      this.pendingLogAppends.splice(0, this.pendingLogAppends.length - 80);
     }
   }
 
@@ -405,14 +418,21 @@ export class GameTable {
     }
     const tagSuffix = entry.tags.length > 0 ? ` [${entry.tags.join(" / ")}]` : "";
     const summary = `#${seq} R${entry.round} ${colorName}(${entry.actorName}) 掷${entry.dice}：${body}${tagSuffix}`;
-    this.notation.push({
+    const fullEntry: NotationEntry = {
       ...entry,
       seq,
       timestamp: Date.now(),
       summary
-    });
+    };
+    this.notation.push(fullEntry);
     if (this.notation.length > 2000) {
       this.notation.splice(0, this.notation.length - 2000);
+    }
+    if (!this.notationResetPending) {
+      this.pendingNotationAppends.push({ ...fullEntry, tags: [...fullEntry.tags] });
+      if (this.pendingNotationAppends.length > 2000) {
+        this.pendingNotationAppends.splice(0, this.pendingNotationAppends.length - 2000);
+      }
     }
   }
 
@@ -458,9 +478,58 @@ export class GameTable {
     };
   }
 
-  private broadcastState(): void {
+  private buildWireState(): WireTableState {
+    const wire: WireTableState = {
+      seq: this.stateSeq,
+      phase: this.phase,
+      subPhase: this.subPhase,
+      seats: this.seats.map((s) => ({ ...s })),
+      rules: cloneRules(this.rules),
+      activePresetName: this.activePresetName,
+      pieces: this.pieces.map((p) => ({ ...p })),
+      tornados: this.tornados.map((t) => ({ ...t })),
+      activeColorIdx: this.activeColorIdx,
+      roundNumber: this.roundNumber,
+      lastRoll: this.lastRoll,
+      consecutiveSixes: this.consecutiveSixes,
+      legalMoves: this.legalMoves.map((m) => ({
+        ...m,
+        pieceIds: [...m.pieceIds],
+        previewPath: [...m.previewPath]
+      })),
+      winnerColor: this.winnerColor,
+      rankings: [...this.rankings],
+      gameStartedAt: this.gameStartedAt,
+      restartRequest: this.restartRequest ? { ...this.restartRequest } : null,
+      onlineCount: this.getOnlineCount()
+    };
+
+    if (this.dirtyPresets) {
+      wire.presets = this.presets.map((p) => ({ ...p, rules: cloneRules(p.rules) }));
+      this.dirtyPresets = false;
+    }
+    if (this.dirtyMatchHistory) {
+      wire.matchHistory = this.matchHistory.map(toHistorySummary);
+      this.dirtyMatchHistory = false;
+    }
+    if (this.notationResetPending) {
+      wire.notation = this.notation.map((n) => ({ ...n, tags: [...n.tags] }));
+      this.notationResetPending = false;
+      this.pendingNotationAppends = [];
+    } else if (this.pendingNotationAppends.length > 0) {
+      wire.notationAppend = this.pendingNotationAppends;
+      this.pendingNotationAppends = [];
+    }
+    if (this.pendingLogAppends.length > 0) {
+      wire.logsAppend = this.pendingLogAppends;
+      this.pendingLogAppends = [];
+    }
+    return wire;
+  }
+
+  private broadcastState(excludeSocketId?: string): void {
     this.stateSeq += 1;
-    this.broadcaster.emitState(this.getState());
+    this.broadcaster.emitState(this.buildWireState(), excludeSocketId);
   }
 
   private broadcastGameEvents(events: AnimationEvent[], batchId?: number): void {
@@ -468,7 +537,7 @@ export class GameTable {
     this.broadcaster.emitGameEvents({
       batchId,
       events,
-      state: this.getState()
+      state: this.buildWireState()
     });
   }
 
@@ -533,7 +602,14 @@ export class GameTable {
       this.addLog(`${playerName} 已重新连接`, undefined, "info");
     }
 
-    this.broadcastState();
+    this.stateSeq += 1;
+    const delta = this.buildWireState();
+    if (this.broadcaster.emitStateTo) {
+      this.broadcaster.emitStateTo(socketId, this.getState());
+      this.broadcaster.emitState(delta, socketId);
+    } else {
+      this.broadcaster.emitState(delta);
+    }
   }
 
   public onDisconnect(socketId: string): void {
@@ -932,6 +1008,7 @@ export class GameTable {
     try {
       const saved = saveCustomPreset(name, this.rules, description);
       this.presets = loadAllPresets();
+      this.dirtyPresets = true;
       this.activePresetName = saved.name;
       const summary = `保存自定义预设「${saved.name}」`;
       this.addLog(`${session.playerName}${summary}`, undefined, "rule");
@@ -958,6 +1035,7 @@ export class GameTable {
         return;
       }
       this.presets = loadAllPresets();
+      this.dirtyPresets = true;
       if (this.activePresetName === name) {
         this.activePresetName = null;
         this.persistActiveRules();
@@ -1030,6 +1108,8 @@ export class GameTable {
     this.rankings = [];
     this.gameStartedAt = Date.now();
     this.notation = [];
+    this.notationResetPending = true;
+    this.pendingNotationAppends = [];
     this.currentMatchId = `match_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     this.currentMatchArchived = false;
     this.restartRequest = null;
@@ -1733,6 +1813,8 @@ export class GameTable {
     this.rankings = [];
     this.gameStartedAt = null;
     this.notation = [];
+    this.notationResetPending = true;
+    this.pendingNotationAppends = [];
     this.currentMatchId = null;
     this.currentMatchArchived = false;
     this.restartRequest = null;

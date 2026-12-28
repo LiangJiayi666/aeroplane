@@ -11,9 +11,65 @@ import type {
   RulesChangedNotice,
   RulesConfig,
   SeatMode,
-  TableState
+  TableState,
+  WireTableState
 } from "@shared/types";
 import { soundEngine } from "../audio/soundEngine";
+
+interface HydratedEventsPayload {
+  batchId?: number;
+  events: AnimationEvent[];
+  state: TableState;
+}
+
+function hydrateWireState(wire: WireTableState, prev: TableState | null): TableState {
+  const {
+    presets: wirePresets,
+    matchHistory: wireHistory,
+    notation: wireNotation,
+    notationAppend,
+    logs: wireLogs,
+    logsAppend,
+    ...rest
+  } = wire;
+
+  const presets = wirePresets ?? prev?.presets ?? [];
+  const matchHistory = wireHistory ?? prev?.matchHistory ?? [];
+
+  let notation: TableState["notation"];
+  if (wireNotation !== undefined) {
+    notation = wireNotation;
+  } else if (notationAppend && notationAppend.length > 0) {
+    const base = prev?.notation ?? [];
+    const lastSeq = base.length > 0 ? base[base.length - 1].seq : 0;
+    const fresh = notationAppend.filter((e) => e.seq > lastSeq);
+    const merged = fresh.length > 0 ? [...base, ...fresh] : base;
+    notation = merged.length > 2000 ? merged.slice(merged.length - 2000) : merged;
+  } else {
+    notation = prev?.notation ?? [];
+  }
+
+  let logs: TableState["logs"];
+  if (wireLogs !== undefined) {
+    logs = wireLogs;
+  } else if (logsAppend && logsAppend.length > 0) {
+    const base = prev?.logs ?? [];
+    const seen = new Set(base.map((l) => l.id));
+    const fresh = logsAppend.filter((l) => !seen.has(l.id));
+    const merged = fresh.length > 0 ? [...base, ...fresh] : base;
+    logs = merged.length > 80 ? merged.slice(merged.length - 80) : merged;
+  } else {
+    logs = prev?.logs ?? [];
+  }
+
+  return {
+    ...rest,
+    presets,
+    matchHistory,
+    notation,
+    logs
+  };
+}
 
 export interface PieceVisualPose {
   x: number;
@@ -177,7 +233,7 @@ export function useGameSocket() {
   const displayPiecesRef = useRef<Piece[]>([]);
   const displayTornadosRef = useRef<ActiveTornado[]>([]);
   const isAnimatingRef = useRef(false);
-  const animQueueRef = useRef<GameEventsPayload[]>([]);
+  const animQueueRef = useRef<HydratedEventsPayload[]>([]);
   const animRunIdRef = useRef(0);
   const noticeTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
@@ -722,16 +778,17 @@ export function useGameSocket() {
     [runAnimLoop, setDisplayPiecesSynced, setDisplayTornadosSynced, waitMs]
   );
 
-  const acceptLatestState = useCallback((next: TableState): TableState => {
+  const acceptLatestState = useCallback((wire: WireTableState): TableState => {
     const cur = latestStateRef.current;
-    if (next.seq === undefined || next.seq >= lastAcceptedSeqRef.current) {
-      if (next.seq !== undefined) {
-        lastAcceptedSeqRef.current = next.seq;
+    if (wire.seq === undefined || wire.seq >= lastAcceptedSeqRef.current) {
+      if (wire.seq !== undefined) {
+        lastAcceptedSeqRef.current = wire.seq;
       }
-      latestStateRef.current = next;
-      return next;
+      const hydrated = hydrateWireState(wire, cur);
+      latestStateRef.current = hydrated;
+      return hydrated;
     }
-    return cur ?? next;
+    return cur ?? hydrateWireState(wire, null);
   }, []);
 
   const drainQueue = useCallback(async () => {
@@ -748,7 +805,6 @@ export function useGameSocket() {
     while (animQueueRef.current.length > 0) {
       if (!mountedRef.current || animRunIdRef.current !== runId) return;
       const batch = animQueueRef.current.shift()!;
-      acceptLatestState(batch.state);
       const batchStartedHidden = typeof document !== "undefined" && document.hidden;
 
       if (workPiecesRef.current.length === 0) {
@@ -792,7 +848,7 @@ export function useGameSocket() {
       isAnimatingRef.current = false;
       setIsAnimating(false);
     }
-  }, [acceptLatestState, playEvent, setDisplayPiecesSynced, setDisplayTornadosSynced]);
+  }, [playEvent, setDisplayPiecesSynced, setDisplayTornadosSynced]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -823,7 +879,7 @@ export function useGameSocket() {
       setConnected(false);
     };
 
-    const onTableState = (next: TableState) => {
+    const onTableState = (next: WireTableState) => {
       if (!mountedRef.current) return;
       const latest = acceptLatestState(next);
 
@@ -849,10 +905,10 @@ export function useGameSocket() {
         if (payload?.state) onTableState(payload.state);
         return;
       }
-      acceptLatestState(payload.state);
+      const hydrated = acceptLatestState(payload.state);
       if (payload.events.length === 0) {
         if (!isAnimatingRef.current) {
-          const latest = latestStateRef.current ?? payload.state;
+          const latest = latestStateRef.current ?? hydrated;
           setState(latest);
           setDisplayPiecesSynced(latest.pieces);
           setDisplayTornadosSynced(latest.tornados);
@@ -862,7 +918,11 @@ export function useGameSocket() {
         }
         return;
       }
-      animQueueRef.current.push(payload);
+      animQueueRef.current.push({
+        batchId: payload.batchId,
+        events: payload.events,
+        state: hydrated
+      });
       void drainQueue();
     };
 

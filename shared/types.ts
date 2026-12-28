@@ -249,6 +249,18 @@ export interface TableState {
   onlineCount: number;
 }
 
+export type WireTableState = Omit<
+  TableState,
+  "presets" | "matchHistory" | "notation" | "logs"
+> & {
+  presets?: RulesPreset[];
+  matchHistory?: MatchHistorySummary[];
+  notation?: NotationEntry[];
+  notationAppend?: NotationEntry[];
+  logs?: LogEntry[];
+  logsAppend?: LogEntry[];
+};
+
 export interface RulesChangedNotice {
   byName: string;
   summary: string;
@@ -258,5 +270,5 @@ export interface RulesChangedNotice {
 export interface GameEventsPayload {
   batchId?: number;
   events: AnimationEvent[];
-  state: TableState;
+  state: WireTableState;
 }

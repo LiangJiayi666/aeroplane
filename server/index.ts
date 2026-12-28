@@ -106,8 +106,15 @@ const io = new SocketIOServer(app.server, {
 });
 
 table = new GameTable({
-  emitState: (state) => {
-    io.emit("table:state", state);
+  emitState: (state, excludeSocketId) => {
+    if (excludeSocketId) {
+      io.except(excludeSocketId).emit("table:state", state);
+    } else {
+      io.emit("table:state", state);
+    }
+  },
+  emitStateTo: (socketId, state) => {
+    io.to(socketId).emit("table:state", state);
   },
   emitGameEvents: (payload) => {
     io.emit("game:events", payload);
