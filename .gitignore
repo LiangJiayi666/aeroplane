@@ -1,0 +1,8 @@
+node_modules/
+dist-client/
+dist-server/
+presets/last-rules.json
+presets/custom-presets.json
+*.log
+.env
+.env.*

@@ -1,0 +1,1377 @@
+import { randomInt } from "node:crypto";
+import { COLOR_METAS, getPieceNodeId } from "../shared/board.js";
+import type {
+  ActiveTornado,
+  AnimationEvent,
+  AnimationSpeed,
+  ColorIdx,
+  GameEventsPayload,
+  LegalMoveOption,
+  LogEntry,
+  Piece,
+  RestartRequest,
+  RulesChangedNotice,
+  RulesConfig,
+  RulesPreset,
+  SeatMode,
+  SeatState,
+  TablePhase,
+  TableState,
+  TurnSubPhase
+} from "../shared/types.js";
+import {
+  cloneRules,
+  deleteCustomPreset,
+  getDefaultPreset,
+  loadAllPresets,
+  loadLastRules,
+  sanitizeRules,
+  saveCustomPreset,
+  saveLastRules
+} from "./presetsStore.js";
+import {
+  chooseAiMove,
+  computeLegalMoves,
+  createInitialPieces,
+  executeMove,
+  resolveCombatOnTrack
+} from "./rulesEngine.js";
+import {
+  initGameTornados,
+  onRoundAdvance,
+  type TornadoSpawnTracker
+} from "./tornadoEngine.js";
+
+export interface TableBroadcaster {
+  emitState: (state: TableState) => void;
+  emitGameEvents: (payload: GameEventsPayload) => void;
+  emitRulesChanged: (notice: RulesChangedNotice) => void;
+  emitError: (socketId: string, message: string) => void;
+}
+
+interface SessionInfo {
+  socketId: string;
+  playerToken: string;
+  playerName: string;
+}
+
+interface PendingTurnTransition {
+  nextColorIdx: ColorIdx;
+  nextRoundNumber: number;
+  extraTurn: boolean;
+  roundEvents: AnimationEvent[];
+}
+
+function isColorIdx(val: unknown): val is ColorIdx {
+  return val === 0 || val === 1 || val === 2 || val === 3;
+}
+
+function isSeatMode(val: unknown): val is SeatMode {
+  return val === "empty" || val === "human" || val === "ai";
+}
+
+function cleanPlayerName(name: unknown): string {
+  if (typeof name !== "string") return "玩家";
+  const trimmed = name.trim().slice(0, 20);
+  return trimmed || "玩家";
+}
+
+function cleanToken(token: unknown, fallbackId: string): string {
+  if (typeof token === "string" && token.trim().length >= 4) {
+    return token.trim().slice(0, 64);
+  }
+  return `guest_${fallbackId}`;
+}
+
+function estimateBatchDurationMs(events: AnimationEvent[], speed: AnimationSpeed): number {
+  const factor = speed === "fast" ? 0.55 : 1;
+  let total = 0;
+  for (const ev of events) {
+    switch (ev.type) {
+      case "ROLL_DICE": total += 720; break;
+      case "TAKEOFF": total += 340; break;
+      case "STEP": total += 200; break;
+      case "BOUNCE_STEP": total += 220; break;
+      case "JUMP": total += 380; break;
+      case "FLY": total += 640; break;
+      case "CAPTURE": total += 500; break;
+      case "PIECE_GOAL": total += 540; break;
+      case "THREE_SIX_PENALTY": total += 500; break;
+      case "TORNADO_SPAWN":
+      case "TORNADO_EXPIRE":
+      case "TORNADO_DRIFT": total += 320; break;
+      case "TORNADO_TRIGGER": total += 680; break;
+      case "TURN_CHANGE": total += 140; break;
+      case "PLAYER_FINISH": total += 720; break;
+      case "GAME_WIN": total += 960; break;
+    }
+  }
+  return Math.min(12000, Math.max(500, Math.round(total * factor) + 1200));
+}
+
+export function rollCryptoDice(): number {
+  return randomInt(1, 7);
+}
+
+export class GameTable {
+  private readonly broadcaster: TableBroadcaster;
+  private readonly persistRules: boolean;
+  private readonly rollDice: () => number;
+  private readonly sessions = new Map<string, SessionInfo>();
+  private readonly tokenSockets = new Map<string, Set<string>>();
+  private readonly tokenNames = new Map<string, string>();
+
+  private phase: TablePhase = "setup";
+  private subPhase: TurnSubPhase = "awaiting_roll";
+  private seats: SeatState[];
+  private presets: RulesPreset[];
+  private rules: RulesConfig;
+  private activePresetName: string | null;
+
+  private pieces: Piece[] = [];
+  private tornados: ActiveTornado[] = [];
+  private tornadoTracker: TornadoSpawnTracker = { nextSpawnInRounds: null };
+  private activeColors: ColorIdx[] = [];
+  private activeColorIdx: ColorIdx | null = null;
+  private roundNumber = 1;
+  private lastRoll: number | null = null;
+  private consecutiveSixes = 0;
+  private legalMoves: LegalMoveOption[] = [];
+  private winnerColor: ColorIdx | null = null;
+  private rankings: ColorIdx[] = [];
+  private logs: LogEntry[] = [];
+  private restartRequest: RestartRequest | null = null;
+  private lastMovedPieceIdByColor = new Map<ColorIdx, string>();
+
+  private animTimer: NodeJS.Timeout | null = null;
+  private aiTimer: NodeJS.Timeout | null = null;
+  private pendingTransition: PendingTurnTransition | null = null;
+  private animAckTokens = new Set<string>();
+  private animHiddenAckTokens = new Set<string>();
+  private stateSeq = 0;
+  private animBatchSeq = 0;
+  private pendingAnimBatchId: number | null = null;
+  private logSeq = 1;
+
+  constructor(
+    broadcaster: TableBroadcaster,
+    options?: { persistRules?: boolean; rollDice?: () => number }
+  ) {
+    this.broadcaster = broadcaster;
+    this.persistRules = options?.persistRules ?? true;
+    this.rollDice = options?.rollDice ?? rollCryptoDice;
+    this.seats = ([0, 1, 2, 3] as ColorIdx[]).map((colorIdx) => ({
+      colorIdx,
+      mode: colorIdx === 0 || colorIdx === 2 ? "human" : "empty",
+      ownerToken: null,
+      ownerName: null,
+      connected: false,
+      ready: false,
+      autoPlay: false
+    }));
+    this.presets = loadAllPresets();
+    const remembered = this.persistRules ? loadLastRules() : null;
+    if (remembered) {
+      this.rules = cloneRules(remembered.rules);
+      this.activePresetName =
+        remembered.activePresetName &&
+        this.presets.some((p) => p.name === remembered.activePresetName)
+          ? remembered.activePresetName
+          : null;
+    } else {
+      const def = getDefaultPreset();
+      this.rules = cloneRules(def.rules);
+      this.activePresetName = def.name;
+    }
+    this.addLog(
+      `全局棋桌已就绪，请先认领${COLOR_METAS[0].name}/${COLOR_METAS[2].name}或任意座位`,
+      undefined,
+      "info"
+    );
+  }
+
+  private persistActiveRules(): void {
+    if (!this.persistRules) return;
+    try {
+      saveLastRules(this.rules, this.activePresetName);
+    } catch {
+      // Never break gameplay on disk write error
+    }
+  }
+
+  public getHealth(): { ok: true; phase: TablePhase; onlineCount: number } {
+    return {
+      ok: true,
+      phase: this.phase,
+      onlineCount: this.getOnlineCount()
+    };
+  }
+
+  private getOnlineCount(): number {
+    return this.tokenSockets.size;
+  }
+
+  private getSession(socketId: string): SessionInfo | null {
+    return this.sessions.get(socketId) ?? null;
+  }
+
+  private addLog(
+    text: string,
+    colorIdx?: ColorIdx,
+    kind: LogEntry["kind"] = "info"
+  ): void {
+    this.logs.push({
+      id: `log_${Date.now().toString(36)}_${this.logSeq++}`,
+      timestamp: Date.now(),
+      text,
+      colorIdx,
+      kind
+    });
+    if (this.logs.length > 80) {
+      this.logs.splice(0, this.logs.length - 80);
+    }
+  }
+
+  private clearTimers(): void {
+    if (this.animTimer) {
+      clearTimeout(this.animTimer);
+      this.animTimer = null;
+    }
+    if (this.aiTimer) {
+      clearTimeout(this.aiTimer);
+      this.aiTimer = null;
+    }
+  }
+
+  public getState(): TableState {
+    return {
+      seq: this.stateSeq,
+      phase: this.phase,
+      subPhase: this.subPhase,
+      seats: this.seats.map((s) => ({ ...s })),
+      rules: cloneRules(this.rules),
+      activePresetName: this.activePresetName,
+      presets: this.presets.map((p) => ({ ...p, rules: cloneRules(p.rules) })),
+      pieces: this.pieces.map((p) => ({ ...p })),
+      tornados: this.tornados.map((t) => ({ ...t })),
+      activeColorIdx: this.activeColorIdx,
+      roundNumber: this.roundNumber,
+      lastRoll: this.lastRoll,
+      consecutiveSixes: this.consecutiveSixes,
+      legalMoves: this.legalMoves.map((m) => ({
+        ...m,
+        pieceIds: [...m.pieceIds],
+        previewPath: [...m.previewPath]
+      })),
+      winnerColor: this.winnerColor,
+      rankings: [...this.rankings],
+      logs: [...this.logs],
+      restartRequest: this.restartRequest ? { ...this.restartRequest } : null,
+      onlineCount: this.getOnlineCount()
+    };
+  }
+
+  private broadcastState(): void {
+    this.stateSeq += 1;
+    this.broadcaster.emitState(this.getState());
+  }
+
+  private broadcastGameEvents(events: AnimationEvent[], batchId?: number): void {
+    this.stateSeq += 1;
+    this.broadcaster.emitGameEvents({
+      batchId,
+      events,
+      state: this.getState()
+    });
+  }
+
+  private emitRulesChanged(byName: string, summary: string): void {
+    this.broadcaster.emitRulesChanged({
+      byName,
+      summary,
+      timestamp: Date.now()
+    });
+  }
+
+  private isSeatAiControlled(seat: SeatState): boolean {
+    return seat.mode === "ai" || (seat.mode === "human" && Boolean(seat.autoPlay));
+  }
+
+  private getActiveSeatColors(): ColorIdx[] {
+    return this.seats
+      .filter((s) => s.mode === "ai" || (s.mode === "human" && s.ownerToken !== null))
+      .map((s) => s.colorIdx);
+  }
+
+  private getConnectedHumanTokensOnActiveSeats(): string[] {
+    const tokens = new Set<string>();
+    for (const s of this.seats) {
+      if (
+        s.mode === "human" &&
+        s.ownerToken !== null &&
+        this.tokenSockets.has(s.ownerToken)
+      ) {
+        tokens.add(s.ownerToken);
+      }
+    }
+    return Array.from(tokens);
+  }
+
+  // ===== Connection lifecycle =====
+
+  public onConnect(socketId: string, rawToken: unknown, rawName: unknown): void {
+    const playerToken = cleanToken(rawToken, socketId);
+    const playerName = cleanPlayerName(rawName);
+
+    this.sessions.set(socketId, { socketId, playerToken, playerName });
+    this.tokenNames.set(playerToken, playerName);
+
+    let set = this.tokenSockets.get(playerToken);
+    if (!set) {
+      set = new Set<string>();
+      this.tokenSockets.set(playerToken, set);
+    }
+    set.add(socketId);
+
+    // Reconnect owned seats
+    let reconnectedSeat = false;
+    for (const seat of this.seats) {
+      if (seat.ownerToken === playerToken) {
+        seat.connected = true;
+        seat.ownerName = playerName;
+        reconnectedSeat = true;
+      }
+    }
+    if (reconnectedSeat) {
+      this.addLog(`${playerName} 已重新连接`, undefined, "info");
+    }
+
+    this.broadcastState();
+  }
+
+  public onDisconnect(socketId: string): void {
+    const session = this.sessions.get(socketId);
+    if (!session) return;
+    this.sessions.delete(socketId);
+
+    const set = this.tokenSockets.get(session.playerToken);
+    if (set) {
+      set.delete(socketId);
+      if (set.size === 0) {
+        this.tokenSockets.delete(session.playerToken);
+        for (const seat of this.seats) {
+          if (seat.ownerToken === session.playerToken) {
+            seat.connected = false;
+          }
+        }
+        // If someone dropped during animation wait, check if remaining acks complete
+        if (this.phase === "playing" && this.subPhase === "animating") {
+          this.checkAnimCompletion();
+        }
+      }
+    }
+
+    this.broadcastState();
+  }
+
+  public onRename(socketId: string, rawName: unknown): void {
+    const session = this.getSession(socketId);
+    if (!session) return;
+    const name = cleanPlayerName(rawName);
+    session.playerName = name;
+    this.tokenNames.set(session.playerToken, name);
+
+    for (const s of this.sessions.values()) {
+      if (s.playerToken === session.playerToken) {
+        s.playerName = name;
+      }
+    }
+    for (const seat of this.seats) {
+      if (seat.ownerToken === session.playerToken) {
+        seat.ownerName = name;
+      }
+    }
+    this.broadcastState();
+  }
+
+  // ===== Seat management =====
+
+  public onSeatClaim(socketId: string, colorIdx: unknown): void {
+    const session = this.getSession(socketId);
+    if (!session) return;
+    if (this.phase !== "setup") {
+      this.broadcaster.emitError(socketId, "对局进行中无法更改座位认领");
+      return;
+    }
+    if (!isColorIdx(colorIdx)) {
+      this.broadcaster.emitError(socketId, "无效的座位颜色");
+      return;
+    }
+
+    const seat = this.seats[colorIdx];
+    if (
+      seat.mode === "human" &&
+      seat.ownerToken !== null &&
+      seat.ownerToken !== session.playerToken &&
+      seat.connected
+    ) {
+      this.broadcaster.emitError(socketId, `${COLOR_METAS[colorIdx].name}已被 ${seat.ownerName} 占座`);
+      return;
+    }
+
+    seat.mode = "human";
+    seat.ownerToken = session.playerToken;
+    seat.ownerName = session.playerName;
+    seat.connected = true;
+    seat.ready = false;
+    seat.autoPlay = false;
+
+    this.addLog(`${session.playerName} 认领了${COLOR_METAS[colorIdx].name}`, colorIdx, "info");
+    this.broadcastState();
+  }
+
+  public onSeatRelease(socketId: string, colorIdx: unknown): void {
+    const session = this.getSession(socketId);
+    if (!session) return;
+    if (this.phase !== "setup") {
+      this.broadcaster.emitError(socketId, "对局进行中无法退出座位");
+      return;
+    }
+    if (!isColorIdx(colorIdx)) return;
+
+    const seat = this.seats[colorIdx];
+    if (seat.ownerToken !== session.playerToken) {
+      this.broadcaster.emitError(socketId, "只能退出自己认领的座位");
+      return;
+    }
+
+    seat.mode = "empty";
+    seat.ownerToken = null;
+    seat.ownerName = null;
+    seat.connected = false;
+    seat.ready = false;
+    seat.autoPlay = false;
+    this.addLog(`${session.playerName} 离开了${COLOR_METAS[colorIdx].name}`, colorIdx, "info");
+    this.broadcastState();
+  }
+
+  public onSeatSetMode(socketId: string, colorIdx: unknown, mode: unknown): void {
+    const session = this.getSession(socketId);
+    if (!session) return;
+    if (this.phase !== "setup") {
+      this.broadcaster.emitError(socketId, "对局进行中无法调整座位模式");
+      return;
+    }
+    if (!isColorIdx(colorIdx) || !isSeatMode(mode)) {
+      this.broadcaster.emitError(socketId, "无效的座位模式参数");
+      return;
+    }
+
+    const seat = this.seats[colorIdx];
+    seat.mode = mode;
+    seat.autoPlay = false;
+    if (mode === "ai" || mode === "empty") {
+      seat.ownerToken = null;
+      seat.ownerName = mode === "ai" ? "电脑 AI" : null;
+      seat.connected = mode === "ai";
+      seat.ready = mode === "ai";
+    } else if (seat.ownerToken === null) {
+      seat.ownerName = null;
+      seat.connected = false;
+      seat.ready = false;
+    }
+
+    const modeLabel = mode === "ai" ? "AI" : mode === "empty" ? "空位" : "真人";
+    this.addLog(`${session.playerName} 将${COLOR_METAS[colorIdx].name}设为 ${modeLabel}`, colorIdx, "info");
+    this.broadcastState();
+  }
+
+  public onSeatTakeover(socketId: string, colorIdx: unknown): void {
+    const session = this.getSession(socketId);
+    if (!session) return;
+    if (!isColorIdx(colorIdx)) return;
+
+    const seat = this.seats[colorIdx];
+    if (seat.mode !== "human") {
+      this.broadcaster.emitError(socketId, "该座位不是真人座位");
+      return;
+    }
+    if (seat.ownerToken !== null && seat.ownerToken !== session.playerToken && seat.connected) {
+      this.broadcaster.emitError(socketId, "原玩家仍在线，无法接管");
+      return;
+    }
+
+    seat.ownerToken = session.playerToken;
+    seat.ownerName = session.playerName;
+    seat.connected = true;
+    seat.autoPlay = false;
+    if (this.phase === "setup") {
+      seat.ready = false;
+    }
+    this.addLog(`${session.playerName} 接管了${COLOR_METAS[colorIdx].name}`, colorIdx, "info");
+    this.broadcastState();
+  }
+
+  public onSeatSetAutoPlay(socketId: string, colorIdx: unknown, autoPlay: unknown): void {
+    const session = this.getSession(socketId);
+    if (!session) return;
+    if (this.phase !== "playing") {
+      this.broadcaster.emitError(socketId, "对局进行中才可开启或取消托管");
+      return;
+    }
+
+    let targets: SeatState[];
+    if (isColorIdx(colorIdx)) {
+      const seat = this.seats[colorIdx];
+      if (seat.mode !== "human" || seat.ownerToken !== session.playerToken) {
+        this.broadcaster.emitError(socketId, "只能切换自己座位的托管状态");
+        return;
+      }
+      targets = [seat];
+    } else {
+      targets = this.seats.filter(
+        (s) => s.mode === "human" && s.ownerToken === session.playerToken
+      );
+      if (targets.length === 0) {
+        this.broadcaster.emitError(socketId, "你当前未入座，无法托管");
+        return;
+      }
+    }
+
+    const unfinishedTargets = targets.filter((s) => !this.rankings.includes(s.colorIdx));
+    if (unfinishedTargets.length === 0) {
+      this.broadcaster.emitError(socketId, "你已完成本局，无需托管");
+      return;
+    }
+
+    const nextAuto = Boolean(autoPlay);
+    let changed = false;
+    for (const seat of unfinishedTargets) {
+      if (Boolean(seat.autoPlay) !== nextAuto) {
+        seat.autoPlay = nextAuto;
+        changed = true;
+        this.addLog(
+          `${session.playerName} ${nextAuto ? "开启" : "取消"}了${COLOR_METAS[seat.colorIdx].name}托管`,
+          seat.colorIdx,
+          "info"
+        );
+      }
+    }
+    if (!changed) return;
+
+    this.broadcastState();
+
+    if (this.activeColorIdx !== null) {
+      const activeSeat = this.seats[this.activeColorIdx];
+      if (this.isSeatAiControlled(activeSeat)) {
+        if (this.subPhase === "awaiting_roll" || this.subPhase === "awaiting_move") {
+          this.maybeScheduleAiAction();
+        } else if (this.subPhase === "animating") {
+          this.checkAnimCompletion();
+        }
+      } else if (this.aiTimer) {
+        clearTimeout(this.aiTimer);
+        this.aiTimer = null;
+      }
+    }
+  }
+
+  public onSeatReady(socketId: string, ready: unknown): void {
+    const session = this.getSession(socketId);
+    if (!session) return;
+    if (this.phase !== "setup") return;
+
+    const isReady = Boolean(ready);
+    const owned = this.seats.filter(
+      (s) => s.mode === "human" && s.ownerToken === session.playerToken
+    );
+    if (owned.length === 0) {
+      this.broadcaster.emitError(socketId, "请先认领一个座位再准备");
+      return;
+    }
+    for (const seat of owned) {
+      seat.ready = isReady;
+    }
+
+    // Auto-start when >= 2 active seats exist, no unclaimed human seats remain,
+    // and every claimed human seat is ready.
+    const activeColors = this.getActiveSeatColors();
+    const humanSeats = this.seats.filter((s) => s.mode === "human");
+    const hasUnclaimedHuman = humanSeats.some((s) => s.ownerToken === null);
+    const allHumansReady =
+      humanSeats.length > 0 &&
+      !hasUnclaimedHuman &&
+      humanSeats.every((s) => s.ready);
+
+    if (isReady && activeColors.length >= 2 && allHumansReady) {
+      this.startGameInternal();
+      return;
+    }
+
+    this.broadcastState();
+  }
+
+  // ===== Rules & Presets =====
+
+  public onRulesUpdate(
+    socketId: string,
+    rawRules: unknown,
+    summary?: unknown
+  ): void {
+    const session = this.getSession(socketId);
+    if (!session) return;
+    if (this.phase !== "setup") {
+      this.broadcaster.emitError(socketId, "对局进行中无法修改规则");
+      return;
+    }
+    if (!rawRules || typeof rawRules !== "object") {
+      this.broadcaster.emitError(socketId, "无效的规则配置");
+      return;
+    }
+
+    this.rules = sanitizeRules(rawRules as Partial<RulesConfig>, this.rules);
+    this.activePresetName = null;
+    const text =
+      typeof summary === "string" && summary.trim()
+        ? summary.trim().slice(0, 80)
+        : "调整了自定义规则";
+
+    this.addLog(`${session.playerName}：${text}`, undefined, "rule");
+    this.persistActiveRules();
+    this.emitRulesChanged(session.playerName, text);
+    this.broadcastState();
+  }
+
+  public onRulesApplyPreset(socketId: string, rawName: unknown): void {
+    const session = this.getSession(socketId);
+    if (!session) return;
+    if (this.phase !== "setup") {
+      this.broadcaster.emitError(socketId, "对局进行中无法切换预设");
+      return;
+    }
+    const name = typeof rawName === "string" ? rawName.trim() : "";
+    const preset = this.presets.find((p) => p.name === name);
+    if (!preset) {
+      this.broadcaster.emitError(socketId, "未找到该规则预设");
+      return;
+    }
+
+    this.rules = cloneRules(preset.rules);
+    this.activePresetName = preset.name;
+    const summary = `切换预设为「${preset.name}」`;
+    this.addLog(`${session.playerName}${summary}`, undefined, "rule");
+    this.persistActiveRules();
+    this.emitRulesChanged(session.playerName, summary);
+    this.broadcastState();
+  }
+
+  public onRulesSavePreset(
+    socketId: string,
+    rawName: unknown,
+    rawDescription?: unknown
+  ): void {
+    const session = this.getSession(socketId);
+    if (!session) return;
+    const name = typeof rawName === "string" ? rawName.trim() : "";
+    const description =
+      typeof rawDescription === "string" ? rawDescription.trim() : "自定义规则预设";
+
+    try {
+      const saved = saveCustomPreset(name, this.rules, description);
+      this.presets = loadAllPresets();
+      this.activePresetName = saved.name;
+      const summary = `保存自定义预设「${saved.name}」`;
+      this.addLog(`${session.playerName}${summary}`, undefined, "rule");
+      this.persistActiveRules();
+      this.emitRulesChanged(session.playerName, summary);
+      this.broadcastState();
+    } catch (err) {
+      this.broadcaster.emitError(
+        socketId,
+        err instanceof Error ? err.message : "保存预设失败"
+      );
+    }
+  }
+
+  public onRulesDeletePreset(socketId: string, rawName: unknown): void {
+    const session = this.getSession(socketId);
+    if (!session) return;
+    const name = typeof rawName === "string" ? rawName.trim() : "";
+
+    try {
+      const deleted = deleteCustomPreset(name);
+      if (!deleted) {
+        this.broadcaster.emitError(socketId, "未找到该自定义预设");
+        return;
+      }
+      this.presets = loadAllPresets();
+      if (this.activePresetName === name) {
+        this.activePresetName = null;
+        this.persistActiveRules();
+      }
+      this.addLog(`${session.playerName} 删除了预设「${name}」`, undefined, "rule");
+      this.broadcastState();
+    } catch (err) {
+      this.broadcaster.emitError(
+        socketId,
+        err instanceof Error ? err.message : "删除预设失败"
+      );
+    }
+  }
+
+  // ===== Game Start & Turn Flow =====
+
+  public onGameStart(socketId: string): void {
+    const session = this.getSession(socketId);
+    if (!session) return;
+    if (this.phase !== "setup") {
+      this.broadcaster.emitError(socketId, "对局已经在进行中");
+      return;
+    }
+
+    const activeSeats = this.seats.filter(
+      (s) => s.mode === "ai" || (s.mode === "human" && s.ownerToken !== null)
+    );
+    if (activeSeats.length < 2) {
+      this.broadcaster.emitError(socketId, "至少需要 2 个已配置座位（真人或 AI）才能开始");
+      return;
+    }
+
+    const humanSeats = activeSeats.filter((s) => s.mode === "human");
+    // If there are multiple human seats, require all to be ready
+    if (humanSeats.length >= 2 && humanSeats.some((s) => !s.ready)) {
+      this.broadcaster.emitError(socketId, "请等待所有真人玩家点击准备");
+      return;
+    }
+    if (humanSeats.length === 1 && humanSeats[0].ownerToken === session.playerToken) {
+      humanSeats[0].ready = true;
+    }
+
+    this.startGameInternal();
+  }
+
+  private startGameInternal(): void {
+    const activeSeats = this.seats.filter(
+      (s) => s.mode === "ai" || (s.mode === "human" && s.ownerToken !== null)
+    );
+    if (activeSeats.length < 2) return;
+
+    this.clearTimers();
+    for (const seat of this.seats) {
+      seat.autoPlay = false;
+    }
+    this.activeColors = activeSeats.map((s) => s.colorIdx);
+    this.pieces = createInitialPieces(this.rules, this.activeColors);
+    const tornadoInit = initGameTornados(this.rules.tornado, this.pieces);
+    this.tornados = tornadoInit.tornados;
+    this.tornadoTracker = tornadoInit.tracker;
+
+    this.phase = "playing";
+    this.subPhase = "awaiting_roll";
+    this.activeColorIdx = this.activeColors[0];
+    this.roundNumber = 1;
+    this.lastRoll = null;
+    this.consecutiveSixes = 0;
+    this.legalMoves = [];
+    this.winnerColor = null;
+    this.rankings = [];
+    this.restartRequest = null;
+    this.pendingTransition = null;
+    this.pendingAnimBatchId = null;
+    this.animAckTokens.clear();
+    this.animHiddenAckTokens.clear();
+    this.lastMovedPieceIdByColor.clear();
+
+    const startEvents: AnimationEvent[] = [
+      ...tornadoInit.events,
+      {
+        type: "TURN_CHANGE",
+        colorIdx: this.activeColorIdx,
+        roundNumber: 1,
+        extraTurn: false
+      }
+    ];
+
+    this.addLog(
+      `对局开始！先手：${COLOR_METAS[this.activeColorIdx].name}`,
+      this.activeColorIdx,
+      "info"
+    );
+    this.broadcastGameEvents(startEvents);
+    this.maybeScheduleAiAction();
+  }
+
+  public onGameRoll(socketId: string): void {
+    const session = this.getSession(socketId);
+    if (!session) return;
+    if (this.phase !== "playing" || this.subPhase !== "awaiting_roll") return;
+    if (this.activeColorIdx === null) return;
+
+    const seat = this.seats[this.activeColorIdx];
+    if (seat.mode !== "human" || seat.ownerToken !== session.playerToken) {
+      this.broadcaster.emitError(socketId, "当前不是你的回合");
+      return;
+    }
+    if (seat.autoPlay) {
+      this.broadcaster.emitError(socketId, "当前处于托管状态，请先取消托管再手动操作");
+      return;
+    }
+
+    this.performRoll();
+  }
+
+  public onGameMove(socketId: string, rawMoveId: unknown): void {
+    const session = this.getSession(socketId);
+    if (!session) return;
+    if (this.phase !== "playing" || this.subPhase !== "awaiting_move") return;
+    if (this.activeColorIdx === null) return;
+
+    const seat = this.seats[this.activeColorIdx];
+    if (seat.mode !== "human" || seat.ownerToken !== session.playerToken) {
+      this.broadcaster.emitError(socketId, "当前不是你的回合");
+      return;
+    }
+    if (seat.autoPlay) {
+      this.broadcaster.emitError(socketId, "当前处于托管状态，请先取消托管再手动操作");
+      return;
+    }
+
+    const moveId = typeof rawMoveId === "string" ? rawMoveId : "";
+    const move = this.legalMoves.find((m) => m.moveId === moveId);
+    if (!move) {
+      this.broadcaster.emitError(socketId, "无效的走子选项");
+      return;
+    }
+
+    this.performMove(move);
+  }
+
+  private performRoll(): void {
+    if (this.activeColorIdx === null) return;
+    const colorIdx = this.activeColorIdx;
+    const dice = this.rollDice();
+    this.lastRoll = dice;
+    this.consecutiveSixes = dice === 6 ? this.consecutiveSixes + 1 : 0;
+
+    const events: AnimationEvent[] = [
+      {
+        type: "ROLL_DICE",
+        colorIdx,
+        value: dice,
+        consecutiveSixes: this.consecutiveSixes
+      }
+    ];
+
+    this.addLog(`${COLOR_METAS[colorIdx].name} 掷出了 ${dice} 点`, colorIdx, "dice");
+
+    // 3-sixes penalty check
+    if (this.consecutiveSixes >= 3 && this.rules.threeSixesPenalty !== "none") {
+      const penalty = this.rules.threeSixesPenalty;
+      const returnedPieces: Array<{ pieceId: string; fromNodeId: string; toNodeId: string }> = [];
+
+      if (penalty === "return_all_pieces") {
+        const targets = this.pieces.filter(
+          (p) => p.colorIdx === colorIdx && p.state !== "hangar" && p.state !== "goal"
+        );
+        for (const target of targets) {
+          const fromNodeId = getPieceNodeId(target);
+          target.state = "hangar";
+          target.relStep = -2;
+          const toNodeId = getPieceNodeId(target);
+          returnedPieces.push({ pieceId: target.id, fromNodeId, toNodeId });
+        }
+      } else if (penalty === "return_last_piece") {
+        const lastId = this.lastMovedPieceIdByColor.get(colorIdx);
+        let target = lastId
+          ? this.pieces.find(
+              (p) =>
+                p.id === lastId &&
+                p.colorIdx === colorIdx &&
+                p.state !== "hangar" &&
+                p.state !== "goal"
+            )
+          : undefined;
+        if (!target) {
+          target = this.pieces
+            .filter(
+              (p) => p.colorIdx === colorIdx && p.state !== "hangar" && p.state !== "goal"
+            )
+            .sort((a, b) => b.relStep - a.relStep)[0];
+        }
+        if (target) {
+          const fromNodeId = getPieceNodeId(target);
+          target.state = "hangar";
+          target.relStep = -2;
+          const toNodeId = getPieceNodeId(target);
+          returnedPieces.push({ pieceId: target.id, fromNodeId, toNodeId });
+        }
+      }
+
+      const first = returnedPieces[0];
+      events.push({
+        type: "THREE_SIX_PENALTY",
+        colorIdx,
+        penalty,
+        returnedPieceId: first?.pieceId,
+        fromNodeId: first?.fromNodeId,
+        toNodeId: first?.toNodeId,
+        returnedPieces: returnedPieces.length > 0 ? returnedPieces : undefined
+      });
+      this.addLog(
+        penalty === "return_all_pieces" && returnedPieces.length > 0
+          ? `${COLOR_METAS[colorIdx].name} 连续三次 6 点，场上所有 ${returnedPieces.length} 架飞机退回机库并跳过回合`
+          : penalty === "return_last_piece" && first
+            ? `${COLOR_METAS[colorIdx].name} 连续三次 6 点，最后一架飞机退回机库并跳过回合`
+            : `${COLOR_METAS[colorIdx].name} 连续三次 6 点，本回合取消`,
+        colorIdx,
+        "info"
+      );
+
+      this.consecutiveSixes = 0;
+      const transition = this.buildTurnTransition(false);
+      this.beginAnimationWait(events, transition);
+      return;
+    }
+
+    const moves = computeLegalMoves(
+      this.pieces,
+      colorIdx,
+      dice,
+      this.rules,
+      this.tornados
+    );
+
+    if (moves.length === 0) {
+      this.addLog(`${COLOR_METAS[colorIdx].name} 当前无可行棋子`, colorIdx, "info");
+      const extraTurn = dice === 6 && this.rules.extraRollOnSix;
+      const transition = this.buildTurnTransition(extraTurn);
+      this.beginAnimationWait(events, transition);
+      return;
+    }
+
+    this.legalMoves = moves;
+    this.subPhase = "awaiting_move";
+    this.broadcastGameEvents(events);
+    this.maybeScheduleAiAction();
+  }
+
+  private performMove(move: LegalMoveOption): void {
+    if (this.activeColorIdx === null || this.lastRoll === null) return;
+    const colorIdx = this.activeColorIdx;
+    const dice = this.lastRoll;
+
+    const result = executeMove(
+      this.pieces,
+      move,
+      dice,
+      this.rules,
+      this.tornados
+    );
+    this.pieces = result.pieces;
+    this.tornados = result.tornados;
+    this.legalMoves = [];
+
+    if (move.pieceIds.length > 0) {
+      this.lastMovedPieceIdByColor.set(colorIdx, move.pieceIds[0]);
+    }
+
+    const events: AnimationEvent[] = [...result.events];
+
+    // Log highlights
+    for (const ev of result.events) {
+      if (ev.type === "CAPTURE") {
+        if (ev.isAirCapture) {
+          this.addLog(
+            `${COLOR_METAS[ev.attackerColor].name} 大飞横跨，击落${COLOR_METAS[ev.victimColor].name} ${ev.victimPieceIds.length} 架飞机！`,
+            ev.attackerColor,
+            "capture"
+          );
+        } else if (ev.repelled) {
+          this.addLog(
+            `${COLOR_METAS[ev.victimColor].name} 撞上${COLOR_METAS[ev.attackerColor].name}叠机，以少撞多反被弹回机库！`,
+            ev.attackerColor,
+            "capture"
+          );
+        } else if (ev.mutual) {
+          this.addLog(
+            `${COLOR_METAS[ev.attackerColor].name} 与${COLOR_METAS[ev.victimColor].name} 同归于尽`,
+            ev.attackerColor,
+            "capture"
+          );
+        } else {
+          this.addLog(
+            `${COLOR_METAS[ev.attackerColor].name} 撞回${COLOR_METAS[ev.victimColor].name} ${ev.victimPieceIds.length} 架飞机！`,
+            ev.attackerColor,
+            "capture"
+          );
+        }
+      } else if (ev.type === "TORNADO_TRIGGER") {
+        this.addLog(
+          `第 ${ev.ringIndex + 1} 格龙卷风触发！卷走 ${ev.moves.length} 架飞机`,
+          colorIdx,
+          "tornado"
+        );
+      } else if (ev.type === "PIECE_GOAL") {
+        this.addLog(
+          `${COLOR_METAS[colorIdx].name} ${ev.pieceIds.length} 架飞机抵达终点！`,
+          colorIdx,
+          "win"
+        );
+      }
+    }
+
+    // Check victory condition
+    const goalCount = this.pieces.filter(
+      (p) => p.colorIdx === colorIdx && p.state === "goal"
+    ).length;
+
+    if (goalCount >= this.rules.piecesToWin && !this.rankings.includes(colorIdx)) {
+      this.rankings.push(colorIdx);
+      const remaining = this.activeColors.filter((c) => !this.rankings.includes(c));
+
+      if (this.rules.winEndMode === "first_winner" || remaining.length <= 1) {
+        const sortedRemaining = [...remaining].sort((a, b) => {
+          const ga = this.pieces.filter((p) => p.colorIdx === a && p.state === "goal").length;
+          const gb = this.pieces.filter((p) => p.colorIdx === b && p.state === "goal").length;
+          return gb - ga;
+        });
+        this.rankings = [...this.rankings, ...sortedRemaining];
+        this.winnerColor = this.rankings[0];
+        this.phase = "finished";
+        this.subPhase = "awaiting_roll";
+        this.clearTimers();
+        this.pendingTransition = null;
+        this.pendingAnimBatchId = null;
+        this.animAckTokens.clear();
+        this.animHiddenAckTokens.clear();
+
+        events.push({
+          type: "GAME_WIN",
+          colorIdx: this.winnerColor,
+          rankings: [...this.rankings]
+        });
+        if (this.rules.winEndMode === "play_until_last" && this.activeColors.length > 2) {
+          this.addLog(
+            `🎉 ${COLOR_METAS[colorIdx].name} 完赛，全员名次已决出！冠军：${COLOR_METAS[this.winnerColor].name}`,
+            colorIdx,
+            "win"
+          );
+        } else {
+          this.addLog(`🎉 ${COLOR_METAS[this.winnerColor].name} 率先获胜！`, this.winnerColor, "win");
+        }
+        this.broadcastGameEvents(events);
+        return;
+      }
+
+      // play_until_last with >= 2 unfinished players remaining
+      for (const p of this.pieces) {
+        if (p.colorIdx === colorIdx && p.state !== "goal") {
+          p.state = "hangar";
+          p.relStep = -2;
+        }
+      }
+      this.seats[colorIdx].autoPlay = false;
+
+      events.push({
+        type: "PLAYER_FINISH",
+        colorIdx,
+        rank: this.rankings.length
+      });
+      this.addLog(
+        `🏆 ${COLOR_METAS[colorIdx].name} 完赛，锁定第 ${this.rankings.length} 名！其余 ${remaining.length} 家继续争夺剩余名次`,
+        colorIdx,
+        "win"
+      );
+
+      this.consecutiveSixes = 0;
+      const transition = this.buildTurnTransition(false);
+      this.beginAnimationWait(events, transition);
+      return;
+    }
+
+    const extraTurn = dice === 6 && this.rules.extraRollOnSix;
+    const transition = this.buildTurnTransition(extraTurn);
+    this.beginAnimationWait(events, transition);
+  }
+
+  private buildTurnTransition(extraTurn: boolean): PendingTurnTransition {
+    const curColor = this.activeColorIdx ?? this.activeColors[0];
+    const effectiveExtraTurn = extraTurn && !this.rankings.includes(curColor);
+    let nextColorIdx = curColor;
+    let nextRoundNumber = this.roundNumber;
+    let roundEvents: AnimationEvent[] = [];
+
+    if (!effectiveExtraTurn && this.activeColors.length > 0) {
+      const curIdx = this.activeColors.indexOf(curColor);
+      for (let step = 1; step <= this.activeColors.length; step++) {
+        const idx = (curIdx + step) % this.activeColors.length;
+        const candidate = this.activeColors[idx];
+        if (!this.rankings.includes(candidate)) {
+          nextColorIdx = candidate;
+          if (curIdx + step >= this.activeColors.length) {
+            nextRoundNumber = this.roundNumber + 1;
+            const adv = onRoundAdvance(
+              this.rules,
+              this.tornados,
+              this.pieces,
+              this.tornadoTracker,
+              Math.random,
+              (moved, all, r) => resolveCombatOnTrack(moved, all, r).events
+            );
+            this.tornados = adv.tornados;
+            this.tornadoTracker = adv.tracker;
+            roundEvents = adv.events;
+            for (const ev of roundEvents) {
+              if (ev.type === "TORNADO_SPAWN") {
+                this.addLog(
+                  `第 ${ev.tornado.ringIndex + 1} 格出现新龙卷风`,
+                  undefined,
+                  "tornado"
+                );
+              } else if (ev.type === "TORNADO_EXPIRE") {
+                this.addLog(
+                  `第 ${ev.ringIndex + 1} 格的龙卷风消散`,
+                  undefined,
+                  "tornado"
+                );
+              }
+            }
+          }
+          break;
+        }
+      }
+    }
+
+    return {
+      nextColorIdx,
+      nextRoundNumber,
+      extraTurn: effectiveExtraTurn,
+      roundEvents
+    };
+  }
+
+  private beginAnimationWait(
+    events: AnimationEvent[],
+    transition: PendingTurnTransition
+  ): void {
+    this.clearTimers();
+    this.subPhase = "animating";
+    this.pendingTransition = transition;
+    this.animAckTokens.clear();
+    this.animHiddenAckTokens.clear();
+
+    const fullEvents: AnimationEvent[] = [
+      ...events,
+      ...transition.roundEvents,
+      {
+        type: "TURN_CHANGE",
+        colorIdx: transition.nextColorIdx,
+        roundNumber: transition.nextRoundNumber,
+        extraTurn: transition.extraTurn
+      }
+    ];
+
+    const batchId = ++this.animBatchSeq;
+    this.pendingAnimBatchId = batchId;
+    this.broadcastGameEvents(fullEvents, batchId);
+
+    // Server fallback timer so a disconnected or stalled browser never freezes the game
+    const estMs = estimateBatchDurationMs(fullEvents, this.rules.animationSpeed);
+    this.animTimer = setTimeout(() => {
+      this.flushPendingTransition();
+    }, estMs);
+  }
+
+  public onAnimDone(socketId: string, rawBatchId?: unknown, rawHidden?: unknown): void {
+    const session = this.getSession(socketId);
+    if (!session) return;
+    if (this.phase !== "playing" || this.subPhase !== "animating") return;
+    if (this.pendingAnimBatchId === null) return;
+    if (rawBatchId !== undefined && rawBatchId !== this.pendingAnimBatchId) {
+      return;
+    }
+
+    if (Boolean(rawHidden)) {
+      if (!this.animAckTokens.has(session.playerToken)) {
+        this.animHiddenAckTokens.add(session.playerToken);
+      }
+    } else {
+      this.animHiddenAckTokens.delete(session.playerToken);
+      this.animAckTokens.add(session.playerToken);
+    }
+    this.checkAnimCompletion();
+  }
+
+  private checkAnimCompletion(): void {
+    if (!this.pendingTransition) return;
+    const requiredTokens = this.getConnectedHumanTokensOnActiveSeats();
+    const allConnectedAcked = requiredTokens.every(
+      (t) => this.animAckTokens.has(t) || this.animHiddenAckTokens.has(t)
+    );
+    const activeSeat = this.activeColorIdx !== null ? this.seats[this.activeColorIdx] : null;
+    if (
+      activeSeat &&
+      activeSeat.mode === "human" &&
+      !activeSeat.autoPlay &&
+      activeSeat.ownerToken &&
+      this.tokenSockets.has(activeSeat.ownerToken)
+    ) {
+      if (this.animAckTokens.has(activeSeat.ownerToken) || allConnectedAcked) {
+        this.flushPendingTransition();
+      }
+      return;
+    }
+
+    if (requiredTokens.length === 0 || this.animAckTokens.size >= 1 || allConnectedAcked) {
+      this.flushPendingTransition();
+    }
+  }
+
+  private flushPendingTransition(): void {
+    if (this.animTimer) {
+      clearTimeout(this.animTimer);
+      this.animTimer = null;
+    }
+    const transition = this.pendingTransition;
+    if (!transition || this.phase !== "playing") {
+      this.pendingTransition = null;
+      return;
+    }
+    this.pendingTransition = null;
+    this.pendingAnimBatchId = null;
+    this.animAckTokens.clear();
+    this.animHiddenAckTokens.clear();
+
+    this.activeColorIdx = transition.nextColorIdx;
+    this.roundNumber = transition.nextRoundNumber;
+    if (!transition.extraTurn) {
+      this.consecutiveSixes = 0;
+    }
+    this.subPhase = "awaiting_roll";
+    this.broadcastState();
+    this.maybeScheduleAiAction();
+  }
+
+  private maybeScheduleAiAction(): void {
+    if (this.aiTimer) {
+      clearTimeout(this.aiTimer);
+      this.aiTimer = null;
+    }
+    if (this.phase !== "playing" || this.activeColorIdx === null) return;
+    const seat = this.seats[this.activeColorIdx];
+    if (!this.isSeatAiControlled(seat)) return;
+
+    const delay =
+      this.subPhase === "awaiting_move"
+        ? this.rules.animationSpeed === "fast"
+          ? 460
+          : 780
+        : this.rules.animationSpeed === "fast"
+          ? 220
+          : 380;
+    this.aiTimer = setTimeout(() => {
+      this.aiTimer = null;
+      if (this.phase !== "playing" || this.activeColorIdx === null) return;
+      const currentSeat = this.seats[this.activeColorIdx];
+      if (!this.isSeatAiControlled(currentSeat)) return;
+
+      if (this.subPhase === "awaiting_roll") {
+        this.performRoll();
+      } else if (this.subPhase === "awaiting_move" && this.legalMoves.length > 0) {
+        const chosen = chooseAiMove(
+          this.legalMoves,
+          this.pieces,
+          this.rules,
+          this.activeColorIdx
+        );
+        this.performMove(chosen);
+      }
+    }, delay);
+  }
+
+  // ===== Restart Flow =====
+
+  public onRequestRestart(socketId: string): void {
+    const session = this.getSession(socketId);
+    if (!session) return;
+    if (this.phase === "setup") return;
+
+    if (this.restartRequest !== null) {
+      if (this.restartRequest.fromToken === session.playerToken) {
+        return;
+      }
+      this.resetToSetup(`${session.playerName} 也同意重开，返回备战`);
+      return;
+    }
+
+    const otherConnectedHumans = this.getConnectedHumanTokensOnActiveSeats().filter(
+      (t) => t !== session.playerToken
+    );
+
+    if (otherConnectedHumans.length === 0) {
+      this.resetToSetup(`${session.playerName} 重开了棋桌`);
+      return;
+    }
+
+    const ownedSeat = this.seats.find((s) => s.ownerToken === session.playerToken);
+    this.restartRequest = {
+      fromToken: session.playerToken,
+      fromName: session.playerName,
+      fromColorIdx: ownedSeat ? ownedSeat.colorIdx : null
+    };
+    this.addLog(`${session.playerName} 请求重开对局，等待对手确认`, ownedSeat?.colorIdx, "info");
+    this.broadcastState();
+  }
+
+  public onRespondRestart(socketId: string, accept: unknown): void {
+    const session = this.getSession(socketId);
+    if (!session || !this.restartRequest) return;
+
+    const accepted = Boolean(accept);
+    if (!accepted && this.restartRequest.fromToken === session.playerToken) {
+      this.restartRequest = null;
+      this.addLog(`${session.playerName} 取消了重开申请`, undefined, "info");
+      this.broadcastState();
+      return;
+    }
+    if (accepted) {
+      this.resetToSetup(`${session.playerName} 同意了重开请求，返回备战`);
+    } else {
+      this.restartRequest = null;
+      this.addLog(`${session.playerName} 拒绝了重开请求，继续对局`, undefined, "info");
+      this.broadcastState();
+    }
+  }
+
+  private resetToSetup(reason: string): void {
+    this.clearTimers();
+    this.phase = "setup";
+    this.subPhase = "awaiting_roll";
+    this.pieces = [];
+    this.tornados = [];
+    this.tornadoTracker = { nextSpawnInRounds: null };
+    this.activeColors = [];
+    this.activeColorIdx = null;
+    this.roundNumber = 1;
+    this.lastRoll = null;
+    this.consecutiveSixes = 0;
+    this.legalMoves = [];
+    this.winnerColor = null;
+    this.rankings = [];
+    this.restartRequest = null;
+    this.pendingTransition = null;
+    this.pendingAnimBatchId = null;
+    this.animAckTokens.clear();
+    this.animHiddenAckTokens.clear();
+    this.lastMovedPieceIdByColor.clear();
+
+    for (const seat of this.seats) {
+      seat.autoPlay = false;
+      if (seat.mode === "human") {
+        seat.ready = false;
+      }
+    }
+    this.addLog(reason, undefined, "info");
+    this.broadcastState();
+  }
+}

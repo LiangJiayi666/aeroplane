@@ -1,0 +1,981 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  getFlightShortcut,
+  relStepToRingIndex,
+  ringIndexToRelStep
+} from "../shared/board.js";
+import type {
+  ActiveTornado,
+  AnimationEvent,
+  ColorIdx,
+  Piece,
+  RulesConfig
+} from "../shared/types.js";
+import { GameTable, rollCryptoDice } from "./gameTable.js";
+import { cloneRules, getDefaultPreset } from "./presetsStore.js";
+import {
+  computeLegalMoves,
+  createInitialPieces,
+  executeMove,
+  resolveCombatOnTrack
+} from "./rulesEngine.js";
+import {
+  initGameTornados,
+  onRoundAdvance,
+  resolveTornadoTrigger
+} from "./tornadoEngine.js";
+
+type RulesPatch = Omit<Partial<RulesConfig>, "tornado"> & {
+  tornado?: Partial<RulesConfig["tornado"]>;
+};
+
+function baseRules(patch?: RulesPatch): RulesConfig {
+  const def = cloneRules(getDefaultPreset().rules);
+  if (!patch) return def;
+  return {
+    ...def,
+    ...patch,
+    tornado: patch.tornado ? { ...def.tornado, ...patch.tornado } : def.tornado
+  };
+}
+
+function makePiece(
+  colorIdx: ColorIdx,
+  pieceIndex: number,
+  state: Piece["state"],
+  relStep: number
+): Piece {
+  const keys = ["red", "yellow", "blue", "green"];
+  return {
+    id: `${keys[colorIdx]}_${pieceIndex}`,
+    colorIdx,
+    pieceIndex,
+    state,
+    relStep
+  };
+}
+
+function assertNoEnemyCoexistence(pieces: Piece[]): void {
+  const colorsByRing = new Map<number, Set<ColorIdx>>();
+  for (const p of pieces) {
+    if (p.state !== "track") continue;
+    const ri = relStepToRingIndex(p.colorIdx, p.relStep);
+    const set = colorsByRing.get(ri) ?? new Set<ColorIdx>();
+    set.add(p.colorIdx);
+    colorsByRing.set(ri, set);
+  }
+  for (const [ri, colors] of colorsByRing.entries()) {
+    assert.ok(colors.size <= 1, `Ring ${ri} has multiple enemy colors: ${Array.from(colors)}`);
+  }
+}
+
+// ===== 1. Takeoff rolls =====
+test("takeoff rolls: [6], [5,6], [2,4,6]", () => {
+  const pieces = createInitialPieces(baseRules({ startingOnLaunch: 0 }), [0, 2]);
+
+  const r6 = baseRules({ takeoffRolls: [6] });
+  assert.equal(computeLegalMoves(pieces, 0, 5, r6, []).length, 0);
+  const r6Moves = computeLegalMoves(pieces, 0, 6, r6, []);
+  assert.equal(r6Moves.length, 4);
+  assert.ok(r6Moves.every((m) => m.kind === "takeoff"));
+
+  const r56 = baseRules({ takeoffRolls: [5, 6] });
+  assert.equal(computeLegalMoves(pieces, 0, 4, r56, []).length, 0);
+  assert.equal(computeLegalMoves(pieces, 0, 5, r56, []).length, 4);
+  assert.equal(computeLegalMoves(pieces, 0, 6, r56, []).length, 4);
+
+  const rEven = baseRules({ takeoffRolls: [2, 4, 6] });
+  for (const d of [1, 3, 5]) {
+    assert.equal(computeLegalMoves(pieces, 0, d, rEven, []).length, 0);
+  }
+  for (const d of [2, 4, 6]) {
+    assert.equal(computeLegalMoves(pieces, 0, d, rEven, []).length, 4);
+  }
+});
+
+// ===== 2. Extra roll on 6 & 3-sixes penalties =====
+test("gameTable: extra roll on 6 and 3-sixes penalties (cancel_turn & return_last_piece)", () => {
+  const origRandom = Math.random;
+  try {
+    // Force roll = 6 (floor(0.95 * 6) + 1 = 6)
+    Math.random = () => 0.95;
+
+    for (const penalty of ["cancel_turn", "return_last_piece", "return_all_pieces"] as const) {
+      const emittedEvents: AnimationEvent[] = [];
+      const table = new GameTable(
+        {
+          emitState: () => {},
+          emitGameEvents: (p) => emittedEvents.push(...p.events),
+          emitRulesChanged: () => {},
+          emitError: () => {}
+        },
+        { persistRules: false, rollDice: () => 6 }
+      );
+
+      table.onConnect("s1", "tok_red_1", "酒红方玩家");
+      table.onConnect("s2", "tok_blue_1", "紫蓝方玩家");
+      table.onSeatClaim("s1", 0);
+      table.onSeatClaim("s2", 2);
+      table.onRulesUpdate("s1", {
+        threeSixesPenalty: penalty,
+        extraRollOnSix: true,
+        startingOnLaunch: 1
+      });
+      table.onSeatReady("s1", true);
+      table.onSeatReady("s2", true);
+      table.onGameStart("s1");
+
+      // Roll 1 (6) -> move red_0 from launch(0) to 6 (jumps to 10), extraTurn=true
+      table.onGameRoll("s1");
+      const m1 = table.getState().legalMoves[0];
+      assert.ok(m1);
+      table.onGameMove("s1", m1.moveId);
+      table.onAnimDone("s1");
+      table.onAnimDone("s2");
+      assert.equal(table.getState().activeColorIdx, 0, "Should get extra roll after first 6");
+
+      // Roll 2 (6) -> take off another plane if return_all_pieces so 2 planes are out!
+      table.onGameRoll("s1");
+      const m2List = table.getState().legalMoves;
+      const m2 =
+        penalty === "return_all_pieces"
+          ? (m2List.find((m) => m.kind === "takeoff") ?? m2List[0])
+          : m2List[0];
+      assert.ok(m2);
+      table.onGameMove("s1", m2.moveId);
+      table.onAnimDone("s1");
+      table.onAnimDone("s2");
+      assert.equal(table.getState().activeColorIdx, 0, "Should get extra roll after second 6");
+
+      // Roll 3 (6) -> triggers 3-sixes penalty!
+      table.onGameRoll("s1");
+      const penaltyEv = emittedEvents.find((e) => e.type === "THREE_SIX_PENALTY");
+      assert.ok(penaltyEv && penaltyEv.type === "THREE_SIX_PENALTY");
+      assert.equal(penaltyEv.penalty, penalty);
+
+      if (penalty === "return_last_piece") {
+        assert.ok(penaltyEv.returnedPieceId, "Should return last moved piece to hangar");
+        const returned = table.getState().pieces.find((p) => p.id === penaltyEv.returnedPieceId);
+        assert.equal(returned?.state, "hangar");
+      } else if (penalty === "return_all_pieces") {
+        assert.equal(penaltyEv.returnedPieces?.length, 3, "Should return all 3 out pieces (1 starting + 2 takeoffs) to hangar");
+        const redPieces = table.getState().pieces.filter((p) => p.colorIdx === 0);
+        assert.ok(redPieces.every((p) => p.state === "hangar"));
+      } else {
+        assert.equal(penaltyEv.returnedPieceId, undefined);
+      }
+
+      table.onAnimDone("s1");
+      table.onAnimDone("s2");
+      assert.equal(table.getState().activeColorIdx, 2, "Turn should pass to blue after 3 sixes");
+    }
+  } finally {
+    Math.random = origRandom;
+  }
+});
+
+// ===== 3. Jump, Flight, Jump-then-fly, Fly-then-jump, Stop at 50, Air capture =====
+test("jump (+4) on own color tile", () => {
+  const rules = baseRules();
+  const pieces = [makePiece(0, 0, "track", 4)];
+  const moves = computeLegalMoves(pieces, 0, 2, rules, []);
+  assert.equal(moves[0].willJump, true);
+  assert.equal(moves[0].willFly, false);
+  const res = executeMove(pieces, moves[0], 2, rules, []);
+  assert.equal(res.pieces[0].relStep, 10);
+});
+
+test("flight (18 -> 30) with air capture on opposite home[2]", () => {
+  const rules = baseRules({ allowFlyThenJump: false, enableAirCapture: true });
+  const shortcut = getFlightShortcut(0);
+  // Blue piece sitting on home_2_2 (relStep = 53)
+  const pieces = [
+    makePiece(0, 0, "track", 16),
+    makePiece(shortcut.crossColor, 0, "home", 51 + shortcut.crossHomeIndex)
+  ];
+  const moves = computeLegalMoves(pieces, 0, 2, rules, []);
+  assert.equal(moves[0].willFly, true);
+  assert.equal(moves[0].willCapture, true);
+  const res = executeMove(pieces, moves[0], 2, rules, []);
+  assert.equal(res.pieces[0].relStep, 30);
+  assert.equal(res.pieces[1].state, "hangar");
+  const airEv = res.events.find((e) => e.type === "CAPTURE" && e.isAirCapture);
+  assert.ok(airEv);
+});
+
+test("jump-then-fly (14 -> 18 -> 30) and flag toggle", () => {
+  const pieces = [makePiece(0, 0, "track", 12)];
+
+  const onRules = baseRules({ allowJumpThenFly: true });
+  const resOn = executeMove(pieces, { pieceIds: ["red_0"], kind: "move" }, 2, onRules, []);
+  assert.equal(resOn.jumped, true);
+  assert.equal(resOn.flew, true);
+  assert.equal(resOn.pieces[0].relStep, 30);
+
+  const offRules = baseRules({ allowJumpThenFly: false });
+  const resOff = executeMove(pieces, { pieceIds: ["red_0"], kind: "move" }, 2, offRules, []);
+  assert.equal(resOff.jumped, true);
+  assert.equal(resOff.flew, false);
+  assert.equal(resOff.pieces[0].relStep, 18);
+});
+
+test("fly-then-jump (18 -> 30 -> 34) and flag toggle", () => {
+  const pieces = [makePiece(0, 0, "track", 16)];
+
+  const onRules = baseRules({ allowFlyThenJump: true });
+  const resOn = executeMove(pieces, { pieceIds: ["red_0"], kind: "move" }, 2, onRules, []);
+  assert.equal(resOn.flew, true);
+  assert.equal(resOn.jumped, true);
+  assert.equal(resOn.pieces[0].relStep, 34);
+
+  const offRules = baseRules({ allowFlyThenJump: false });
+  const resOff = executeMove(pieces, { pieceIds: ["red_0"], kind: "move" }, 2, offRules, []);
+  assert.equal(resOff.flew, true);
+  assert.equal(resOff.jumped, false);
+  assert.equal(resOff.pieces[0].relStep, 30);
+});
+
+test("stop at home entrance (50) — never jump past 50", () => {
+  const rules = baseRules();
+  const pieces = [makePiece(0, 0, "track", 48)];
+  const moves = computeLegalMoves(pieces, 0, 2, rules, []);
+  assert.equal(moves[0].willJump, false);
+  const res = executeMove(pieces, moves[0], 2, rules, []);
+  assert.equal(res.pieces[0].relStep, 50);
+  assert.equal(res.pieces[0].state, "track");
+});
+
+// ===== 4. Orthogonal stacking & combat rules =====
+test("stacking disabled: ignores stack and captures normally", () => {
+  const rules = baseRules({ stackEnabled: false });
+  const ring = relStepToRingIndex(0, 5);
+  const blueRel = ringIndexToRelStep(2, ring)!;
+  const pieces = [
+    makePiece(0, 0, "track", 3),
+    makePiece(0, 1, "track", 3),
+    makePiece(2, 0, "track", blueRel),
+    makePiece(2, 1, "track", blueRel)
+  ];
+  const moves = computeLegalMoves(pieces, 0, 2, rules, []);
+  assert.ok(moves.every((m) => m.kind === "move"));
+  const res = executeMove(pieces, moves[0], 2, rules, []);
+  assert.equal(res.pieces[0].relStep, 5);
+  assert.equal(res.pieces[2].state, "hangar");
+  assert.equal(res.pieces[3].state, "hangar");
+  assertNoEnemyCoexistence(res.pieces);
+});
+
+test("stacking combat variants (majority_or_mutual, mutual_destroy, peel_one, attacker_wins_all)", () => {
+  const ring = relStepToRingIndex(0, 5);
+  const blueRel = ringIndexToRelStep(2, ring)!;
+
+  // majority_or_mutual: 2 vs 2 => mutual destroy
+  {
+    const rules = baseRules({ stackEnabled: true, stackCombat: "majority_or_mutual" });
+    const pieces = [
+      makePiece(0, 0, "track", 5),
+      makePiece(0, 1, "track", 5),
+      makePiece(2, 0, "track", blueRel),
+      makePiece(2, 1, "track", blueRel)
+    ];
+    const combat = resolveCombatOnTrack([pieces[0], pieces[1]], pieces, rules);
+    assert.equal(combat.attackerSurvived, false);
+    assert.ok(pieces.every((p) => p.state === "hangar"));
+    assertNoEnemyCoexistence(pieces);
+  }
+
+  // majority_or_mutual: 3 vs 2 => attackers win
+  {
+    const rules = baseRules({ stackEnabled: true, stackCombat: "majority_or_mutual" });
+    const pieces = [
+      makePiece(0, 0, "track", 5),
+      makePiece(0, 1, "track", 5),
+      makePiece(0, 2, "track", 5),
+      makePiece(2, 0, "track", blueRel),
+      makePiece(2, 1, "track", blueRel)
+    ];
+    const combat = resolveCombatOnTrack([pieces[0], pieces[1], pieces[2]], pieces, rules);
+    assert.equal(combat.attackerSurvived, true);
+    assert.equal(pieces[3].state, "hangar");
+    assert.equal(pieces[4].state, "hangar");
+    assertNoEnemyCoexistence(pieces);
+  }
+
+  // majority_or_mutual: 1 vs 2 => defending stack wins; ONLY attacker returns to hangar!
+  {
+    const rules = baseRules({ stackEnabled: true, stackCombat: "majority_or_mutual" });
+    const pieces = [
+      makePiece(0, 0, "track", 5),
+      makePiece(2, 0, "track", blueRel),
+      makePiece(2, 1, "track", blueRel)
+    ];
+    const combat = resolveCombatOnTrack([pieces[0]], pieces, rules);
+    assert.equal(combat.attackerSurvived, false);
+    assert.equal(pieces[0].state, "hangar");
+    assert.equal(pieces[1].state, "track");
+    assert.equal(pieces[2].state, "track");
+    const capEv = combat.events.find((e) => e.type === "CAPTURE");
+    assert.ok(capEv && capEv.type === "CAPTURE" && capEv.repelled === true);
+    assertNoEnemyCoexistence(pieces);
+  }
+
+  // majority_or_mutual: 2 vs 3 => defending stack wins; BOTH attackers return to hangar!
+  {
+    const rules = baseRules({ stackEnabled: true, stackCombat: "majority_or_mutual" });
+    const pieces = [
+      makePiece(0, 0, "track", 5),
+      makePiece(0, 1, "track", 5),
+      makePiece(2, 0, "track", blueRel),
+      makePiece(2, 1, "track", blueRel),
+      makePiece(2, 2, "track", blueRel)
+    ];
+    const combat = resolveCombatOnTrack([pieces[0], pieces[1]], pieces, rules);
+    assert.equal(combat.attackerSurvived, false);
+    assert.equal(pieces[0].state, "hangar");
+    assert.equal(pieces[1].state, "hangar");
+    assert.equal(pieces[2].state, "track");
+    assert.equal(pieces[3].state, "track");
+    assert.equal(pieces[4].state, "track");
+    const capEv = combat.events.find((e) => e.type === "CAPTURE");
+    assert.ok(capEv && capEv.type === "CAPTURE" && capEv.repelled === true);
+    assertNoEnemyCoexistence(pieces);
+  }
+
+  // mutual_destroy: 3 vs 2 => both destroyed
+  {
+    const rules = baseRules({ stackEnabled: true, stackCombat: "mutual_destroy" });
+    const pieces = [
+      makePiece(0, 0, "track", 5),
+      makePiece(0, 1, "track", 5),
+      makePiece(0, 2, "track", 5),
+      makePiece(2, 0, "track", blueRel),
+      makePiece(2, 1, "track", blueRel)
+    ];
+    const combat = resolveCombatOnTrack([pieces[0], pieces[1], pieces[2]], pieces, rules);
+    assert.equal(combat.attackerSurvived, false);
+    assert.ok(pieces.every((p) => p.state === "hangar"));
+    assertNoEnemyCoexistence(pieces);
+  }
+
+  // peel_one: 1 vs 2 => 1 defender peeled, 1 attacker returned, 1 defender remains (no coexistence!)
+  {
+    const rules = baseRules({ stackEnabled: true, stackCombat: "peel_one" });
+    const pieces = [
+      makePiece(0, 0, "track", 5),
+      makePiece(2, 0, "track", blueRel),
+      makePiece(2, 1, "track", blueRel)
+    ];
+    const combat = resolveCombatOnTrack([pieces[0]], pieces, rules);
+    assert.equal(combat.attackerSurvived, false);
+    assert.equal(pieces[0].state, "hangar");
+    const blueAlive = pieces.filter((p) => p.colorIdx === 2 && p.state === "track");
+    assert.equal(blueAlive.length, 1);
+    assertNoEnemyCoexistence(pieces);
+  }
+
+  // attacker_wins_all: 1 vs 2 => attacker wins and captures whole stack
+  {
+    const rules = baseRules({ stackEnabled: true, stackCombat: "attacker_wins_all" });
+    const pieces = [
+      makePiece(0, 0, "track", 5),
+      makePiece(2, 0, "track", blueRel),
+      makePiece(2, 1, "track", blueRel)
+    ];
+    const combat = resolveCombatOnTrack([pieces[0]], pieces, rules);
+    assert.equal(combat.attackerSurvived, true);
+    assert.equal(pieces[0].state, "track");
+    assert.equal(pieces[1].state, "hangar");
+    assert.equal(pieces[2].state, "hangar");
+    assertNoEnemyCoexistence(pieces);
+  }
+});
+
+test("stackMovePolicy controls both, together_only, and single_only", () => {
+  const pieces = [makePiece(0, 0, "track", 5), makePiece(0, 1, "track", 5)];
+
+  const both = computeLegalMoves(pieces, 0, 3, baseRules({ stackEnabled: true, stackMovePolicy: "both" }), []);
+  assert.ok(both.some((m) => m.kind === "move_stack"));
+  assert.ok(both.some((m) => m.kind === "split_stack"));
+
+  const together = computeLegalMoves(pieces, 0, 3, baseRules({ stackEnabled: true, stackMovePolicy: "together_only" }), []);
+  assert.ok(together.some((m) => m.kind === "move_stack"));
+  assert.ok(!together.some((m) => m.kind === "split_stack"));
+
+  const single = computeLegalMoves(pieces, 0, 3, baseRules({ stackEnabled: true, stackMovePolicy: "single_only" }), []);
+  assert.ok(single.every((m) => m.kind === "move"));
+  assert.equal(single.length, 2);
+});
+
+test("stackRoadblock: roll 4 visits 4->5->4->3; exact roll 2 engages combat", () => {
+  const blockRing = relStepToRingIndex(0, 5);
+  const blueRel = ringIndexToRelStep(2, blockRing)!;
+  const pieces = [
+    makePiece(0, 0, "track", 3),
+    makePiece(0, 1, "track", 3),
+    makePiece(2, 0, "track", blueRel),
+    makePiece(2, 1, "track", blueRel)
+  ];
+
+  // Combined mode: wall + split + majority_or_mutual
+  const comboRules = baseRules({
+    stackEnabled: true,
+    stackMovePolicy: "both",
+    stackRoadblock: true,
+    stackCombat: "majority_or_mutual"
+  });
+  const comboMoves = computeLegalMoves(pieces, 0, 4, comboRules, []);
+  assert.ok(comboMoves.some((m) => m.kind === "move_stack"));
+  assert.ok(comboMoves.some((m) => m.kind === "split_stack"));
+
+  // Roll 4 from step 3 with wall at step 5 => visits 4 -> 5 -> 4 -> 3!
+  const passRes = executeMove(pieces, { pieceIds: ["red_0"], kind: "move" }, 4, comboRules, []);
+  assert.equal(passRes.bounced, true);
+  assert.ok(passRes.events.some((e) => e.type === "BOUNCE_STEP" && e.reason === "roadblock"));
+  const stepTargets = passRes.events
+    .filter((e): e is Extract<AnimationEvent, { type: "STEP" | "BOUNCE_STEP" }> => e.type === "STEP" || e.type === "BOUNCE_STEP")
+    .map((e) => e.toNodeId);
+  assert.deepEqual(stepTargets, [
+    `ring_${relStepToRingIndex(0, 4)}`,
+    `ring_${relStepToRingIndex(0, 5)}`,
+    `ring_${relStepToRingIndex(0, 4)}`,
+    `ring_${relStepToRingIndex(0, 3)}`
+  ]);
+  assert.equal(passRes.pieces[0].relStep, 3);
+  assertNoEnemyCoexistence(passRes.pieces);
+
+  // Roll 2 from step 3 lands exactly on step 5 => MUST engage combat!
+  const landRes = executeMove(pieces, { pieceIds: ["red_0", "red_1"], kind: "move_stack" }, 2, comboRules, []);
+  assert.equal(landRes.bounced, false);
+  assert.ok(landRes.captured);
+  assertNoEnemyCoexistence(landRes.pieces);
+
+  // Edge case: step 1 with wall at step 2, roll 4 => bounces cleanly back to step 1 without no-op bounce
+  const wall2Ring = relStepToRingIndex(0, 2);
+  const edgePieces = [
+    makePiece(0, 0, "track", 1),
+    makePiece(2, 0, "track", ringIndexToRelStep(2, wall2Ring)!),
+    makePiece(2, 1, "track", ringIndexToRelStep(2, wall2Ring)!)
+  ];
+  const edgeRes = executeMove(edgePieces, { pieceIds: ["red_0"], kind: "move" }, 4, comboRules, []);
+  assert.equal(edgeRes.bounced, true);
+  assert.equal(edgeRes.pieces[0].relStep, 1);
+  assertNoEnemyCoexistence(edgeRes.pieces);
+});
+
+// ===== 5. Overshoot modes =====
+test("overshoot modes: bounce, exact_only, win_anyway", () => {
+  const pieces = [makePiece(0, 0, "home", 54)]; // 2 steps from goal (56)
+
+  // bounce: roll 5 -> 55, 56, 55, 54, 53
+  const bRules = baseRules({ overshootRule: "bounce" });
+  const bMove = computeLegalMoves(pieces, 0, 5, bRules, [])[0];
+  assert.equal(bMove.willBounce, true);
+  const bRes = executeMove(pieces, bMove, 5, bRules, []);
+  assert.equal(bRes.pieces[0].relStep, 53);
+  assert.equal(bRes.pieces[0].state, "home");
+
+  // exact_only: roll 5 => illegal
+  const eRules = baseRules({ overshootRule: "exact_only" });
+  assert.equal(computeLegalMoves(pieces, 0, 5, eRules, []).length, 0);
+  assert.equal(computeLegalMoves(pieces, 0, 2, eRules, []).length, 1);
+
+  // win_anyway: roll 5 => goal
+  const wRules = baseRules({ overshootRule: "win_anyway" });
+  const wMove = computeLegalMoves(pieces, 0, 5, wRules, [])[0];
+  assert.equal(wMove.willGoal, true);
+  const wRes = executeMove(pieces, wMove, 5, wRules, []);
+  assert.equal(wRes.pieces[0].state, "goal");
+  assert.equal(wRes.pieces[0].relStep, 56);
+});
+
+// ===== 6. Tornado engine =====
+test("tornado init, expire, drift, spawn (fixed_rounds, probability) and immediate blow", () => {
+  const cfg = baseRules({
+    tornado: {
+      enabled: true,
+      spawnMode: "fixed_rounds",
+      spawnIntervalMin: 1,
+      spawnIntervalMax: 1,
+      initialCount: 2,
+      maxActive: 2,
+      durationMode: "fixed",
+      durationMin: 2,
+      durationMax: 2,
+      driftPerRound: 1,
+      allowSpawnOnOccupied: true,
+      avoidSpecialTiles: false,
+      effect: "back_to_hangar"
+    }
+  });
+
+  const pieces = [makePiece(0, 0, "track", 5)];
+  const init = initGameTornados(cfg.tornado, pieces, () => 0.1);
+  assert.equal(init.tornados.length, 2);
+  assert.equal(init.tornados[0].source, "initial");
+
+  // Round 1 advance: remaining 2 -> 1, drift should happen
+  const r1 = onRoundAdvance(cfg, init.tornados, pieces, init.tracker, () => 0.9);
+  assert.ok(r1.events.some((e) => e.type === "TORNADO_DRIFT"));
+  assert.equal(r1.events.some((e) => e.type === "TORNADO_EXPIRE"), false);
+
+  // Round 2 advance: remaining 1 -> 0 (expire!) then spawn new one
+  const r2 = onRoundAdvance(cfg, r1.tornados, pieces, r1.tracker, () => 0.0);
+  assert.ok(r2.events.some((e) => e.type === "TORNADO_EXPIRE"));
+  assert.ok(r2.events.some((e) => e.type === "TORNADO_SPAWN"));
+  assert.ok(r2.tornados.length <= cfg.tornado.maxActive);
+});
+
+test("tornado probability spawn & allowSpawnOnOccupied immediate blow", () => {
+  const rules = baseRules({
+    tornado: {
+      enabled: true,
+      spawnMode: "probability",
+      spawnProbability: 100,
+      maxActive: 1,
+      durationMode: "permanent",
+      driftPerRound: 0,
+      allowSpawnOnOccupied: true,
+      avoidSpecialTiles: false,
+      effect: "back_to_hangar"
+    }
+  });
+  // Place a piece on ring 0
+  const pieces = [makePiece(0, 0, "track", 1)];
+  // rng = 0 picks ring 0 (occupied!)
+  const adv = onRoundAdvance(rules, [], pieces, { nextSpawnInRounds: null }, () => 0.0);
+  assert.ok(adv.events.some((e) => e.type === "TORNADO_SPAWN"));
+  assert.ok(adv.events.some((e) => e.type === "TORNADO_TRIGGER"));
+  assert.equal(pieces[0].state, "hangar");
+});
+
+test("tornado pass vs land trigger", () => {
+  const ring3 = relStepToRingIndex(0, 3);
+  const tornados: ActiveTornado[] = [
+    { id: "t1", ringIndex: ring3, remainingRounds: null, source: "initial" }
+  ];
+  const pieces = [makePiece(0, 0, "track", 1)];
+
+  const landRules = baseRules({
+    tornado: { enabled: true, triggerOn: "land", effect: "back_to_hangar" }
+  });
+  const resLand = executeMove(pieces, { pieceIds: ["red_0"], kind: "move" }, 4, landRules, tornados);
+  assert.equal(resLand.hitTornado, false);
+  assert.equal(resLand.pieces[0].relStep, 5);
+
+  const passRules = baseRules({
+    tornado: { enabled: true, triggerOn: "pass", effect: "back_to_hangar" }
+  });
+  const resPass = executeMove(pieces, { pieceIds: ["red_0"], kind: "move" }, 4, passRules, tornados);
+  assert.equal(resPass.hitTornado, true);
+  assert.equal(resPass.pieces[0].state, "hangar");
+});
+
+test("tornado random_ring stays valid for color & excludes current ring", () => {
+  const curRing = relStepToRingIndex(0, 10);
+  const t: ActiveTornado = { id: "t_rand", ringIndex: curRing, remainingRounds: null, source: "initial" };
+  const rules = baseRules({
+    tornado: { enabled: true, effect: "random_ring", consumeOnTrigger: true }
+  });
+
+  for (let i = 0; i < 30; i++) {
+    const pieces = [makePiece(0, 0, "track", 10)];
+    const tornados = [{ ...t }];
+    const evs = resolveTornadoTrigger(tornados[0], [pieces[0]], pieces, tornados, rules, () => i / 30);
+    assert.equal(tornados.length, 0, "consumeOnTrigger should remove tornado");
+    assert.equal(evs[0].type, "TORNADO_TRIGGER");
+    const newRing = relStepToRingIndex(0, pieces[0].relStep);
+    assert.notEqual(newRing, curRing);
+    assert.notEqual(ringIndexToRelStep(0, newRing), null);
+  }
+});
+
+test("tornado stackReaction: scatter_all, move_together, peel_one", () => {
+  const curRing = relStepToRingIndex(0, 12);
+  const t: ActiveTornado = { id: "t_stack", ringIndex: curRing, remainingRounds: null, source: "initial" };
+
+  // move_together
+  {
+    const rules = baseRules({
+      tornado: { enabled: true, effect: "random_ring", stackReaction: "move_together" }
+    });
+    const pieces = [makePiece(0, 0, "track", 12), makePiece(0, 1, "track", 12)];
+    let call = 0;
+    resolveTornadoTrigger(t, pieces, pieces, [{ ...t }], rules, () => (call++ % 2 === 0 ? 0.1 : 0.9));
+    assert.equal(pieces[0].relStep, pieces[1].relStep);
+  }
+
+  // scatter_all
+  {
+    const rules = baseRules({
+      tornado: { enabled: true, effect: "random_ring", stackReaction: "scatter_all" }
+    });
+    const pieces = [makePiece(0, 0, "track", 12), makePiece(0, 1, "track", 12)];
+    let call = 0;
+    resolveTornadoTrigger(t, pieces, pieces, [{ ...t }], rules, () => (call++ % 2 === 0 ? 0.1 : 0.9));
+    assert.notEqual(pieces[0].relStep, pieces[1].relStep);
+  }
+
+  // peel_one
+  {
+    const rules = baseRules({
+      tornado: { enabled: true, effect: "back_to_hangar", stackReaction: "peel_one" }
+    });
+    const pieces = [makePiece(0, 0, "track", 12), makePiece(0, 1, "track", 12)];
+    resolveTornadoTrigger(t, pieces, pieces, [{ ...t }], rules);
+    const inHangar = pieces.filter((p) => p.state === "hangar");
+    const onTrack = pieces.filter((p) => p.state === "track");
+    assert.equal(inHangar.length, 1);
+    assert.equal(onTrack.length, 1);
+  }
+});
+
+test("tornado chain depth is strictly capped at 3", () => {
+  const tornados: ActiveTornado[] = [
+    { id: "t1", ringIndex: 5, remainingRounds: null, source: "initial" },
+    { id: "t2", ringIndex: 4, remainingRounds: null, source: "initial" },
+    { id: "t3", ringIndex: 3, remainingRounds: null, source: "initial" },
+    { id: "t4", ringIndex: 2, remainingRounds: null, source: "initial" },
+    { id: "t5", ringIndex: 1, remainingRounds: null, source: "initial" }
+  ];
+  const rules = baseRules({
+    tornado: {
+      enabled: true,
+      effect: "retreat_range",
+      retreatMin: 1,
+      retreatMax: 1,
+      consumeOnTrigger: false,
+      triggerLandingEffects: true
+    }
+  });
+  // For red (color 0): relStep 6 -> ring 5, relStep 5 -> ring 4, ... relStep 2 -> ring 1
+  const pieces = [makePiece(0, 0, "track", 6)];
+  const evs = resolveTornadoTrigger(tornados[0], [pieces[0]], pieces, tornados, rules, () => 0.0, 0);
+  const triggers = evs.filter((e) => e.type === "TORNADO_TRIGGER");
+  // depth 0 (t1) -> depth 1 (t2) -> depth 2 (t3) -> depth 3 (t4), stops before depth 4 (t5)!
+  assert.equal(triggers.length, 4);
+  assert.equal(pieces[0].relStep, 2);
+});
+
+test("seat autoPlay enables AI takeover mid-game and restores manual control", async () => {
+  const errors: string[] = [];
+  const emittedEvents: AnimationEvent[] = [];
+  const table = new GameTable(
+    {
+      emitState: () => {},
+      emitGameEvents: (payload) => {
+        emittedEvents.push(...payload.events);
+      },
+      emitRulesChanged: () => {},
+      emitError: (_socketId, message) => {
+        errors.push(message);
+      }
+    },
+    { persistRules: false, rollDice: () => 6 }
+  );
+
+  table.onConnect("s1", "tok1", "玩家A");
+  table.onConnect("s2", "tok2", "玩家B");
+  table.onSeatClaim("s1", 0);
+  table.onSeatClaim("s2", 2);
+  table.onRulesUpdate("s1", { animationSpeed: "fast" }, "加速动画");
+  table.onSeatReady("s1", true);
+  table.onSeatReady("s2", true);
+
+  let st = table.getState();
+  assert.equal(st.phase, "playing");
+  assert.equal(st.activeColorIdx, 0);
+  assert.equal(st.subPhase, "awaiting_roll");
+
+  // Enable autoPlay for seat 0
+  table.onSeatSetAutoPlay("s1", 0, true);
+  st = table.getState();
+  assert.equal(st.seats[0].mode, "human");
+  assert.equal(st.seats[0].ownerToken, "tok1");
+  assert.equal(st.seats[0].autoPlay, true);
+
+  // Manual roll should be rejected while autoPlay is active
+  table.onGameRoll("s1");
+  assert.ok(errors.some((e) => e.includes("托管")));
+  assert.equal(table.getState().subPhase, "awaiting_roll");
+
+  // Cancel autoPlay immediately -> manual roll should succeed
+  const errCountBefore = errors.length;
+  table.onSeatSetAutoPlay("s1", 0, false);
+  assert.equal(table.getState().seats[0].autoPlay, false);
+  table.onGameRoll("s1");
+  assert.equal(errors.length, errCountBefore);
+  assert.notEqual(table.getState().lastRoll, null);
+
+  // Re-enable autoPlay and verify AI progresses turn while keeping seat ownership
+  const eventCountBefore = emittedEvents.length;
+  const activeBefore = table.getState().activeColorIdx;
+  const subBefore = table.getState().subPhase;
+  table.onSeatSetAutoPlay("s1", 0, true);
+  await new Promise((r) => setTimeout(r, 600));
+  st = table.getState();
+  const progressed =
+    emittedEvents.length > eventCountBefore ||
+    st.activeColorIdx !== activeBefore ||
+    st.subPhase !== subBefore;
+  assert.equal(progressed, true);
+  assert.equal(st.seats[0].mode, "human");
+  assert.equal(st.seats[0].ownerToken, "tok1");
+
+  // Clean up timers so node:test exits promptly
+  table.onRequestRestart("s1");
+  table.onRespondRestart("s2", true);
+});
+
+test("winEndMode: first_winner vs play_until_last in 3-player game", () => {
+  const origRandom = Math.random;
+  try {
+    // Roll 6 every turn so planes move rapidly and predictably
+    Math.random = () => 0.95;
+
+    for (const winEndMode of ["first_winner", "play_until_last"] as const) {
+      const emittedEvents: AnimationEvent[] = [];
+      const table = new GameTable(
+        {
+          emitState: () => {},
+          emitGameEvents: (payload) => {
+            emittedEvents.push(...payload.events);
+          },
+          emitRulesChanged: () => {},
+          emitError: () => {}
+        },
+        { persistRules: false, rollDice: () => 6 }
+      );
+
+      const sockByColor: Record<number, string> = { 0: "s0", 1: "s1", 2: "s2" };
+      table.onConnect("s0", "tok0", "砖红玩家");
+      table.onConnect("s1", "tok1", "古铜玩家");
+      table.onConnect("s2", "tok2", "雾蓝玩家");
+      table.onSeatClaim("s0", 0);
+      table.onSeatClaim("s1", 1);
+      table.onSeatClaim("s2", 2);
+      table.onRulesUpdate("s0", {
+        piecesToWin: 2,
+        startingOnLaunch: 1,
+        overshootRule: "win_anyway",
+        extraRollOnSix: false,
+        threeSixesPenalty: "none",
+        enableAirCapture: false,
+        stackEnabled: false,
+        winEndMode,
+        tornado: { ...getDefaultPreset().rules.tornado, enabled: false }
+      });
+      table.onSeatReady("s0", true);
+      table.onSeatReady("s1", true);
+      table.onSeatReady("s2", true);
+
+      // Flush initial TURN_CHANGE animation wait
+      table.onAnimDone("s0");
+      table.onAnimDone("s1");
+      table.onAnimDone("s2");
+
+      let sawFirstFinishContinuing = false;
+      let finishedColorsAtFirstCheck: ColorIdx[] = [];
+
+      for (let turn = 0; turn < 200; turn++) {
+        const st = table.getState();
+        if (st.phase === "finished") break;
+        const c = st.activeColorIdx!;
+        assert.ok(
+          !st.rankings.includes(c),
+          `Finished color ${c} must not receive another turn (mode=${winEndMode})`
+        );
+
+        const sock = sockByColor[c];
+        table.onGameRoll(sock);
+        const afterRoll = table.getState();
+        if (afterRoll.subPhase === "awaiting_move" && afterRoll.legalMoves.length > 0) {
+          const moves = afterRoll.legalMoves;
+          const ownPieces = afterRoll.pieces.filter((p) => p.colorIdx === c);
+          const outOrGoalCount = ownPieces.filter((p) => p.state !== "hangar").length;
+          const stepOf = (pieceId: string) =>
+            ownPieces.find((p) => p.id === pieceId)?.relStep ?? -2;
+
+          let chosen = moves[0];
+          if (c === 0) {
+            // Seat 0: race straight to finish first
+            if (outOrGoalCount < 2) {
+              chosen =
+                moves.find((m) => m.kind === "takeoff") ??
+                [...moves].sort((a, b) => stepOf(b.pieceIds[0]) - stepOf(a.pieceIds[0]))[0];
+            } else {
+              chosen = [...moves].sort(
+                (a, b) => stepOf(b.pieceIds[0]) - stepOf(a.pieceIds[0])
+              )[0];
+            }
+          } else if (c === 1) {
+            // Seat 1: take off a 2nd plane, then push furthest
+            if (outOrGoalCount < 2) {
+              chosen =
+                moves.find((m) => m.kind === "takeoff") ??
+                [...moves].sort((a, b) => stepOf(b.pieceIds[0]) - stepOf(a.pieceIds[0]))[0];
+            } else {
+              // Wait slightly behind seat 0 only if no takeoff left
+              chosen = [...moves].sort(
+                (a, b) => stepOf(a.pieceIds[0]) - stepOf(b.pieceIds[0])
+              )[0];
+            }
+          } else {
+            // Seat 2: always prefers takeoff first so it finishes last
+            chosen =
+              moves.find((m) => m.kind === "takeoff") ??
+              [...moves].sort((a, b) => stepOf(a.pieceIds[0]) - stepOf(b.pieceIds[0]))[0];
+          }
+          table.onGameMove(sock, chosen.moveId);
+        }
+
+        const afterMove = table.getState();
+        if (
+          winEndMode === "play_until_last" &&
+          afterMove.phase === "playing" &&
+          afterMove.rankings.length === 1 &&
+          !sawFirstFinishContinuing
+        ) {
+          sawFirstFinishContinuing = true;
+          finishedColorsAtFirstCheck = [...afterMove.rankings];
+          const firstFinished = afterMove.rankings[0];
+          const leftoverOnTrack = afterMove.pieces.filter(
+            (p) => p.colorIdx === firstFinished && p.state !== "goal" && p.state !== "hangar"
+          );
+          assert.equal(
+            leftoverOnTrack.length,
+            0,
+            "Finished player's remaining non-goal pieces should return to hangar"
+          );
+        }
+
+        if (afterMove.subPhase === "animating") {
+          table.onAnimDone("s0");
+          table.onAnimDone("s1");
+          table.onAnimDone("s2");
+        }
+      }
+
+      const finalState = table.getState();
+      assert.equal(finalState.phase, "finished", `Game should finish in mode=${winEndMode}`);
+      assert.equal(finalState.rankings.length, 3);
+      assert.equal(finalState.winnerColor, finalState.rankings[0]);
+
+      const playerFinishEvents = emittedEvents.filter((e) => e.type === "PLAYER_FINISH");
+      const gameWinEvents = emittedEvents.filter((e) => e.type === "GAME_WIN");
+      assert.equal(gameWinEvents.length, 1);
+
+      if (winEndMode === "first_winner") {
+        assert.equal(playerFinishEvents.length, 0);
+      } else {
+        assert.equal(sawFirstFinishContinuing, true, "Should continue playing after 1st finish");
+        assert.equal(finishedColorsAtFirstCheck.length, 1);
+        assert.equal(playerFinishEvents.length, 1);
+        assert.equal(
+          playerFinishEvents[0].type === "PLAYER_FINISH" ? playerFinishEvents[0].rank : -1,
+          1
+        );
+      }
+    }
+  } finally {
+    Math.random = origRandom;
+  }
+});
+
+test("rollCryptoDice: returns valid 1..6 uniformly using OS CSPRNG", () => {
+  const counts = [0, 0, 0, 0, 0, 0];
+  for (let i = 0; i < 6000; i++) {
+    const v = rollCryptoDice();
+    assert.ok(Number.isInteger(v) && v >= 1 && v <= 6, `Invalid dice value: ${v}`);
+    counts[v - 1] += 1;
+  }
+  for (let face = 0; face < 6; face++) {
+    assert.ok(
+      counts[face] >= 850 && counts[face] <= 1150,
+      `Face ${face + 1} count ${counts[face]} out of [850, 1150]`
+    );
+  }
+});
+
+test("stackRoadblock: launch piece hitting wall at step 1 bounces back to launch without fighting", () => {
+  const rules = baseRules({
+    stackEnabled: true,
+    stackRoadblock: true,
+    stackCombat: "majority_or_mutual"
+  });
+  const wallRing = relStepToRingIndex(0, 1);
+  const blueRel = ringIndexToRelStep(2, wallRing)!;
+  const pieces = [
+    makePiece(0, 0, "launch", 0),
+    makePiece(2, 0, "track", blueRel),
+    makePiece(2, 1, "track", blueRel)
+  ];
+  const res = executeMove(pieces, { pieceIds: ["red_0"], kind: "move" }, 3, rules, []);
+  assert.equal(res.bounced, true);
+  assert.equal(res.captured, false);
+  assert.equal(res.pieces[0].state, "launch");
+  assert.equal(res.pieces[0].relStep, 0);
+  assert.equal(res.pieces[1].state, "track");
+  assert.equal(res.pieces[2].state, "track");
+  assertNoEnemyCoexistence(res.pieces);
+});
+
+test("gameTable: mutual requestRestart resets immediately & hidden ack does not cut off foreground player", () => {
+  let latestBatchId: number | undefined;
+  const table = new GameTable(
+    {
+      emitState: () => {},
+      emitGameEvents: (payload) => {
+        latestBatchId = payload.batchId;
+      },
+      emitRulesChanged: () => {},
+      emitError: () => {}
+    },
+    { persistRules: false, rollDice: () => 2 }
+  );
+
+  table.onConnect("s1", "tok1", "玩家A");
+  table.onConnect("s2", "tok2", "玩家B");
+  table.onSeatClaim("s1", 0);
+  table.onSeatClaim("s2", 2);
+  table.onSeatReady("s1", true);
+  table.onSeatReady("s2", true);
+
+  assert.equal(table.getState().phase, "playing");
+
+  // During active human turn's animation, a hidden tab ack from opponent must NOT cut off s1
+  table.onGameRoll("s1"); // no legal moves with roll 2 -> enters animating
+  assert.equal(table.getState().subPhase, "animating");
+  table.onAnimDone("s2", latestBatchId, true);
+  assert.equal(table.getState().subPhase, "animating");
+  table.onAnimDone("s1", latestBatchId, false);
+  assert.equal(table.getState().subPhase, "awaiting_roll");
+
+  // Now check AI-controlled seat: hidden ack from s2 alone must NOT flush while s1 is in foreground
+  table.onSeatSetAutoPlay("s2", 2, true);
+  table.onGameRoll("s2"); // rejected because autoPlay
+  // Trigger another batch by having s1 act when it's s2's turn -> swap back to s1 with autoPlay test
+  table.onSeatSetAutoPlay("s2", 2, false);
+  table.onRequestRestart("s1");
+  assert.equal(table.getState().phase, "playing");
+  assert.notEqual(table.getState().restartRequest, null);
+
+  // s2 also clicking requestRestart should immediately reset to setup instead of deadlocking
+  table.onRequestRestart("s2");
+  assert.equal(table.getState().phase, "setup");
+  assert.equal(table.getState().restartRequest, null);
+
+  // Also verify self-cancel via onRespondRestart(false)
+  table.onSeatReady("s1", true);
+  table.onSeatReady("s2", true);
+  assert.equal(table.getState().phase, "playing");
+  table.onRequestRestart("s1");
+  assert.notEqual(table.getState().restartRequest, null);
+  table.onRespondRestart("s1", false);
+  assert.equal(table.getState().restartRequest, null);
+  assert.equal(table.getState().phase, "playing");
+
+  // Clean up timers
+  table.onRequestRestart("s1");
+  table.onRequestRestart("s2");
+});
