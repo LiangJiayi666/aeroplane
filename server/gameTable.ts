@@ -1431,10 +1431,27 @@ export class GameTable {
       const remaining = this.activeColors.filter((c) => !this.rankings.includes(c));
 
       if (this.rules.winEndMode === "first_winner" || remaining.length <= 1) {
+        const scoreColor = (c: ColorIdx) => {
+          let goals = 0;
+          let progress = 0;
+          let launched = 0;
+          for (const p of this.pieces) {
+            if (p.colorIdx !== c) continue;
+            if (p.state === "goal") {
+              goals += 1;
+            } else if (p.state !== "hangar") {
+              launched += 1;
+              progress += Math.max(0, p.relStep);
+            }
+          }
+          return { goals, progress, launched };
+        };
         const sortedRemaining = [...remaining].sort((a, b) => {
-          const ga = this.pieces.filter((p) => p.colorIdx === a && p.state === "goal").length;
-          const gb = this.pieces.filter((p) => p.colorIdx === b && p.state === "goal").length;
-          return gb - ga;
+          const sa = scoreColor(a);
+          const sb = scoreColor(b);
+          if (sb.goals !== sa.goals) return sb.goals - sa.goals;
+          if (sb.progress !== sa.progress) return sb.progress - sa.progress;
+          return sb.launched - sa.launched;
         });
         this.rankings = [...this.rankings, ...sortedRemaining];
         this.winnerColor = this.rankings[0];

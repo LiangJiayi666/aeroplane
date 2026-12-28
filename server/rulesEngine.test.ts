@@ -1861,3 +1861,93 @@ test("gameTable: sends full snapshot on connect and slim delta payloads during g
   assert.ok(Array.isArray(resetState.matchHistory) && resetState.matchHistory.length === 1);
   assert.deepEqual(resetState.notation, []);
 });
+
+test("winEndMode first_winner: breaks equal-goal ties by remaining on-board relStep sum", () => {
+  let nextRoll = 6;
+  const table = new GameTable(
+    {
+      emitState: () => {},
+      emitGameEvents: () => {},
+      emitRulesChanged: () => {},
+      emitError: () => {}
+    },
+    { persistRules: false, persistHistory: false, rollDice: () => nextRoll }
+  );
+
+  const sockByColor: Record<number, string> = { 0: "s0", 1: "s1", 2: "s2" };
+  table.onConnect("s0", "tok0", "砖红");
+  table.onConnect("s1", "tok1", "古铜");
+  table.onConnect("s2", "tok2", "雾蓝");
+  table.onSeatClaim("s0", 0);
+  table.onSeatClaim("s1", 1);
+  table.onSeatClaim("s2", 2);
+  table.onRulesUpdate("s0", {
+    takeoffRolls: [6],
+    piecesToWin: 2,
+    startingOnLaunch: 1,
+    overshootRule: "win_anyway",
+    extraRollOnSix: true,
+    threeSixesPenalty: "none",
+    enableJump: false,
+    enableFlight: false,
+    enableAirCapture: false,
+    stackEnabled: false,
+    winEndMode: "first_winner",
+    tornado: { ...getDefaultPreset().rules.tornado, enabled: false }
+  });
+  table.onSeatReady("s0", true);
+  table.onSeatReady("s1", true);
+  table.onSeatReady("s2", true);
+  table.onAnimDone("s0");
+  table.onAnimDone("s1");
+  table.onAnimDone("s2");
+
+  let c0Turns = 0;
+  for (let turn = 0; turn < 120; turn++) {
+    const st = table.getState();
+    if (st.phase === "finished") break;
+    const c = st.activeColorIdx!;
+    // Round 1: c=0 moves 1, c=1 moves 1, c=2 moves 3 (ring_28, unhit). Round 2: c=0 chains 6s to 2 goals!
+    if (c === 0) {
+      nextRoll = c0Turns === 0 ? 1 : 6;
+      c0Turns += 1;
+    } else if (c === 1) {
+      nextRoll = 1;
+    } else {
+      nextRoll = 3;
+    }
+    const sock = sockByColor[c];
+    table.onGameRoll(sock);
+    const after = table.getState();
+    if (after.subPhase === "awaiting_move" && after.legalMoves.length > 0) {
+      const moves = after.legalMoves;
+      const own = after.pieces.filter((p) => p.colorIdx === c);
+      const stepOf = (pid: string) => own.find((p) => p.id === pid)?.relStep ?? -2;
+      const pick =
+        c === 0 && own.filter((p) => p.state !== "hangar").length < 2
+          ? (moves.find((m) => m.kind === "takeoff") ?? moves[0])
+          : [...moves].sort((a, b) => stepOf(b.pieceIds[0]) - stepOf(a.pieceIds[0]))[0];
+      table.onGameMove(sock, pick.moveId);
+    }
+    if (table.getState().subPhase === "animating") {
+      table.onAnimDone("s0");
+      table.onAnimDone("s1");
+      table.onAnimDone("s2");
+    }
+  }
+
+  const finalState = table.getState();
+  assert.equal(finalState.phase, "finished");
+  const goalOf = (c: ColorIdx) =>
+    finalState.pieces.filter((p) => p.colorIdx === c && p.state === "goal").length;
+  const sumOf = (c: ColorIdx) =>
+    finalState.pieces
+      .filter((p) => p.colorIdx === c && p.state !== "hangar" && p.state !== "goal")
+      .reduce((acc, p) => acc + Math.max(0, p.relStep), 0);
+
+  assert.equal(goalOf(1), 0);
+  assert.equal(goalOf(2), 0);
+  assert.equal(sumOf(2), 3);
+  assert.equal(sumOf(1), 1);
+  assert.deepEqual(finalState.rankings, [0, 2, 1]);
+});
