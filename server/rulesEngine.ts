@@ -310,7 +310,7 @@ export function executeMove(
   dice: number,
   rules: RulesConfig,
   inputTornados: ActiveTornado[],
-  rng: RngFn = Math.random
+  rng?: RngFn
 ): ExecuteMoveResult {
   const pieces = clonePieces(inputPieces);
   const tornados = cloneTornados(inputTornados);

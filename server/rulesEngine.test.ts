@@ -1451,3 +1451,51 @@ test("chooseMasterAiMove: lower aiStrength still takes immediate winning goal", 
     assert.equal(chosen.willGoal, true, "Even at 25% strength, AI must take immediate victory");
   }
 });
+
+test("tornado CSPRNG: default randomInt spawn, drift, and random_ring stay valid", () => {
+  const rules = baseRules({
+    tornado: {
+      enabled: true,
+      spawnMode: "probability",
+      spawnProbability: 60,
+      initialCount: 2,
+      maxActive: 4,
+      durationMode: "random_range",
+      durationMin: 1,
+      durationMax: 3,
+      driftPerRound: 2,
+      allowSpawnOnOccupied: true,
+      avoidSpecialTiles: false,
+      effect: "random_ring",
+      consumeOnTrigger: false,
+      triggerLandingEffects: false
+    }
+  });
+
+  for (let i = 0; i < 200; i++) {
+    const pieces = [makePiece(0, 0, "track", 10)];
+    const init = initGameTornados(rules.tornado, pieces);
+    assert.equal(init.tornados.length, 2);
+    for (const t of init.tornados) {
+      assert.ok(Number.isInteger(t.ringIndex) && t.ringIndex >= 0 && t.ringIndex < 52);
+    }
+
+    const adv = onRoundAdvance(rules, init.tornados, pieces, init.tracker);
+    for (const t of adv.tornados) {
+      assert.ok(Number.isInteger(t.ringIndex) && t.ringIndex >= 0 && t.ringIndex < 52);
+    }
+
+    const curRing = relStepToRingIndex(0, 10);
+    const trigT: ActiveTornado = {
+      id: `csprng_${i}`,
+      ringIndex: curRing,
+      remainingRounds: null,
+      source: "initial"
+    };
+    const trigPieces = [makePiece(0, 0, "track", 10)];
+    resolveTornadoTrigger(trigT, trigPieces, trigPieces, [trigT], rules);
+    const nextRing = relStepToRingIndex(0, trigPieces[0].relStep);
+    assert.notEqual(nextRing, curRing);
+    assert.notEqual(ringIndexToRelStep(0, nextRing), null);
+  }
+});

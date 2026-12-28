@@ -1440,7 +1440,7 @@ export class GameTable {
               this.tornados,
               this.pieces,
               this.tornadoTracker,
-              Math.random,
+              undefined,
               (moved, all, r) => resolveCombatOnTrack(moved, all, r).events
             );
             this.tornados = adv.tornados;
