@@ -1232,11 +1232,23 @@ test("gameTable: per-seat AI config allows tuning each AI seat and own autopilot
   assert.ok(errors.length > errBefore);
   assert.equal(table.getState().seats[0].aiStrength, 75);
 
-  // Settings survive game start and rematch reset
+  // Settings survive game start and cannot be changed mid-game
   table.onSeatReady("s1", true);
   table.onSeatReady("s2", true);
   assert.equal(table.getState().phase, "playing");
   assert.equal(table.getState().seats[1].aiStrength, 50);
+  assert.equal(table.getState().seats[0].aiStyle, "defensive");
+
+  const errMidAi = errors.length;
+  table.onSeatSetAiConfig("s1", 1, 25, "defensive");
+  assert.ok(errors.length > errMidAi && errors[errors.length - 1].includes("对局进行中"));
+  assert.equal(table.getState().seats[1].aiStrength, 50);
+  assert.equal(table.getState().seats[1].aiStyle, "aggressive");
+
+  const errMidOwn = errors.length;
+  table.onSeatSetAiConfig("s1", 0, 25, "aggressive");
+  assert.ok(errors.length > errMidOwn && errors[errors.length - 1].includes("对局进行中"));
+  assert.equal(table.getState().seats[0].aiStrength, 75);
   assert.equal(table.getState().seats[0].aiStyle, "defensive");
 
   table.onRequestRestart("s1");

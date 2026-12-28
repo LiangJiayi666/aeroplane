@@ -3147,6 +3147,10 @@ button:disabled {
   background: var(--bg-surface);
 }
 
+.dock-autopilot-config.is-locked {
+  justify-content: space-between;
+}
+
 .dac-label {
   display: inline-flex;
   align-items: center;
@@ -3155,6 +3159,19 @@ button:disabled {
   font-weight: 700;
   color: var(--text-sub);
   white-space: nowrap;
+}
+
+.dac-locked-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.dac-locked-value strong {
+  color: var(--text-main);
+  font-weight: 700;
 }
 
 @keyframes spin {

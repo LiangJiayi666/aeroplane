@@ -744,6 +744,10 @@ export class GameTable {
   ): void {
     const session = this.getSession(socketId);
     if (!session) return;
+    if (this.phase !== "setup") {
+      this.broadcaster.emitError(socketId, "对局进行中无法调整 AI 强度与风格");
+      return;
+    }
     if (!isColorIdx(colorIdx)) {
       this.broadcaster.emitError(socketId, "无效的座位颜色");
       return;

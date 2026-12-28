@@ -793,7 +793,6 @@ export default function App() {
               }
               onClearStackSelection={() => setSelectedStackNodeId(null)}
               onToggleAutoPlay={(next) => actions.setAutoPlay(next, mySeatColor ?? undefined)}
-              onSetSeatAiConfig={actions.setSeatAiConfig}
             />
 
             <EventLog logs={state.logs} />
