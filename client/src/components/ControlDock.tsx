@@ -670,16 +670,6 @@ export const ControlDock: React.FC<ControlDockProps> = ({
           </div>
         </div>
       )}
-
-      {/* Compact Desktop Keyboard Shortcut Bar */}
-      <div className="kbd-shortcut-bar" aria-label="快捷键提示">
-        <span><kbd>Space</kbd> 掷骰</span>
-        <span><kbd>1-4</kbd> 选飞机</span>
-        <span><kbd>S</kbd> 拆叠机</span>
-        <span><kbd>R</kbd> 旋转90°</span>
-        <span><kbd>Shift+R</kbd> 重开</span>
-        <span><kbd>F</kbd> 全屏</span>
-      </div>
     </section>
   );
 };
