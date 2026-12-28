@@ -1106,10 +1106,8 @@ export function BoardSvg({
               count >= 2 &&
               colorCounts.size === 1 &&
               node.group !== "launch" &&
-              (node.group === "ring" ||
-                node.group === "home" ||
-                node.group === "goal" ||
-                stackEnabled);
+              node.group !== "home" &&
+              ((node.group === "ring" && stackEnabled) || node.group === "goal");
 
             const baseScale = count === 1 ? 1.12 : count === 2 ? 0.94 : 0.84;
             const isHovered = Boolean(
