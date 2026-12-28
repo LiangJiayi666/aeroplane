@@ -173,6 +173,8 @@ export interface MatchSeatSummary {
   colorIdx: ColorIdx;
   mode: SeatMode;
   ownerName: string;
+  aiStrength?: number;
+  aiStyle?: AiStyle;
 }
 
 export interface MatchHistorySummary {

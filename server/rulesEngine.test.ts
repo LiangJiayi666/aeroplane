@@ -13,6 +13,7 @@ import type {
   RulesConfig
 } from "../shared/types.js";
 import { GameTable, rollCryptoDice } from "./gameTable.js";
+import { formatMatchRecordTxt } from "./historyStore.js";
 import { cloneRules, getDefaultPreset, sanitizeRules } from "./presetsStore.js";
 import {
   chooseAiMove,
@@ -1141,6 +1142,56 @@ test("gameTable: archives completed and mid-game restarted matches into matchHis
   assert.equal(hist[1].matchId, match1Id);
   assert.equal(hist[1].endReason, "completed");
   assert.equal(table.getAllMatchHistoryRecords().length, 2);
+
+  // Verify per-seat AI config & full rules parameters in archived record and TXT export
+  table.onSeatSetMode("s1", 1, "ai");
+  table.onSeatSetAiConfig("s1", 1, 50, "aggressive");
+  table.onSeatSetAiConfig("s1", 0, 75, "defensive");
+  table.onRulesUpdate("s1", {
+    tornado: {
+      ...getDefaultPreset().rules.tornado,
+      enabled: true,
+      spawnMode: "fixed_rounds",
+      spawnIntervalMin: 3,
+      spawnIntervalMax: 3,
+      driftPerRound: 2
+    }
+  });
+  table.onSeatReady("s1", true);
+  table.onSeatReady("s2", true);
+  table.onAnimDone("s1");
+  table.onAnimDone("s2");
+
+  const turnColor = table.getState().activeColorIdx!;
+  const turnSock = turnColor === 0 ? "s1" : turnColor === 2 ? "s2" : null;
+  if (turnSock) {
+    table.onGameRoll(turnSock);
+    const mv = table.getState().legalMoves[0];
+    if (mv) table.onGameMove(turnSock, mv.moveId);
+    table.onAnimDone("s1");
+    table.onAnimDone("s2");
+  }
+  table.onRequestRestart("s1");
+  table.onRequestRestart("s2");
+
+  const latestSummary = table.getState().matchHistory[0];
+  const latestRecord = table.getMatchHistoryRecord(latestSummary.matchId)!;
+  const seat0 = latestRecord.seats.find((s) => s.colorIdx === 0)!;
+  const seat1 = latestRecord.seats.find((s) => s.colorIdx === 1)!;
+  assert.equal(seat0.aiStrength, 75);
+  assert.equal(seat0.aiStyle, "defensive");
+  assert.equal(seat1.mode, "ai");
+  assert.equal(seat1.aiStrength, 50);
+  assert.equal(seat1.aiStyle, "aggressive");
+
+  const txt = formatMatchRecordTxt(latestRecord);
+  assert.ok(txt.includes("大师50%/进攻"), "TXT should include AI seat strength and style");
+  assert.ok(txt.includes("托管:大师75%/稳健"), "TXT should include human autopilot AI config");
+  for (const group of ["基础与起飞", "跳跃与飞行", "叠子与战斗", "终点与胜利", "龙卷风系统"]) {
+    assert.ok(txt.includes(`[${group}]`), `TXT should include rule group ${group}`);
+  }
+  assert.ok(txt.includes("每 3 回合"), "TXT should include tornado interval");
+  assert.ok(txt.includes("2 格"), "TXT should include tornado drift");
 });
 
 // ===== 7. Unified Master AI Engine & Per-Seat Strength =====

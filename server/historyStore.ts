@@ -1,6 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { COLOR_METAS } from "../shared/board.js";
+import {
+  formatRulesFullTxtLines,
+  formatSeatSummaryText
+} from "../shared/rulesFormat.js";
 import type { MatchHistoryRecord, MatchHistorySummary } from "../shared/types.js";
 
 const HISTORY_PATH = path.resolve(process.cwd(), "data", "match-history.json");
@@ -70,14 +74,9 @@ export function formatMatchRecordTxt(rec: MatchHistoryRecord): string {
   lines.push(`开局时间：${formatDateTime(rec.startedAt)}`);
   lines.push(`结束时间：${formatDateTime(rec.endedAt)} (${endLabel})`);
   lines.push(`总回合：${rec.totalRounds}  |  总步数：${rec.totalSteps}`);
-  lines.push(
-    `规则概要：起飞[${rec.rules.takeoffRolls.join(",")}] / 胜出${rec.rules.piecesToWin}架 / ${
-      rec.rules.winEndMode === "play_until_last" ? "继续决出剩余名次" : "首名获胜即结束"
-    } / 龙卷风${rec.rules.tornado.enabled ? "开" : "关"}`
-  );
   if (rec.seats.length > 0) {
     lines.push(
-      `参战阵营：${rec.seats.map((s) => `${COLOR_METAS[s.colorIdx].name}(${s.ownerName})`).join("、")}`
+      `参战阵营：${rec.seats.map((s) => formatSeatSummaryText(s)).join("、")}`
     );
   }
   if (rec.rankings.length > 0) {
@@ -85,6 +84,8 @@ export function formatMatchRecordTxt(rec: MatchHistoryRecord): string {
       `名次：${rec.rankings.map((c, idx) => `第${idx + 1}名 ${COLOR_METAS[c].name}`).join(" / ")}`
     );
   }
+  lines.push("完整规则参数：");
+  lines.push(...formatRulesFullTxtLines(rec.rules));
   lines.push("");
   lines.push("逐手记录：");
   lines.push("----------------------------------------");

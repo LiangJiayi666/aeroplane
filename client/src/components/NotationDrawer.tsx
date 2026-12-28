@@ -8,12 +8,21 @@ import {
   X,
   History,
   ArrowLeft,
-  Loader2
+  Loader2,
+  ChevronDown,
+  ChevronRight
 } from "lucide-react";
 import { COLOR_METAS } from "@shared/board";
+import {
+  formatAiStyleName,
+  formatRulesFullTxtLines,
+  formatSeatSummaryText,
+  getRulesDetailSections
+} from "@shared/rulesFormat";
 import type {
   ColorIdx,
   MatchHistoryRecord,
+  MatchSeatSummary,
   NotationEntry,
   RulesConfig,
   TableState
@@ -34,7 +43,7 @@ interface ViewableMatch {
   roundNumber: number;
   winnerColor: ColorIdx | null;
   rankings: ColorIdx[];
-  seats: Array<{ colorIdx: ColorIdx; ownerName: string }>;
+  seats: MatchSeatSummary[];
   rules: RulesConfig;
   notation: NotationEntry[];
 }
@@ -77,14 +86,9 @@ function buildMatchTxt(match: ViewableMatch): string {
   lines.push(`开局时间：${formatDateTime(match.startedAt)}`);
   if (match.endedAt) lines.push(`结束时间：${formatDateTime(match.endedAt)}`);
   lines.push(`状态：${match.statusLabel}  |  回合：第 ${match.roundNumber} 轮  |  总步数：${match.notation.length}`);
-  lines.push(
-    `规则概要：起飞[${match.rules.takeoffRolls.join(",")}] / 胜出${match.rules.piecesToWin}架 / ${
-      match.rules.winEndMode === "play_until_last" ? "继续决出剩余名次" : "首名获胜即结束"
-    } / 龙卷风${match.rules.tornado.enabled ? "开" : "关"}`
-  );
   if (match.seats.length > 0) {
     lines.push(
-      `参战阵营：${match.seats.map((s) => `${COLOR_METAS[s.colorIdx].name}(${s.ownerName})`).join("、")}`
+      `参战阵营：${match.seats.map((s) => formatSeatSummaryText(s)).join("、")}`
     );
   }
   if (match.rankings.length > 0) {
@@ -92,6 +96,8 @@ function buildMatchTxt(match: ViewableMatch): string {
       `名次：${match.rankings.map((c, idx) => `第${idx + 1}名 ${COLOR_METAS[c].name}`).join(" / ")}`
     );
   }
+  lines.push("完整规则参数：");
+  lines.push(...formatRulesFullTxtLines(match.rules));
   lines.push("");
   lines.push("逐手记录：");
   lines.push("----------------------------------------");
@@ -125,7 +131,10 @@ function buildMatchJson(match: ViewableMatch): string {
       seats: match.seats.map((s) => ({
         colorIdx: s.colorIdx,
         colorName: COLOR_METAS[s.colorIdx].name,
-        ownerName: s.ownerName
+        mode: s.mode,
+        ownerName: s.ownerName,
+        aiStrength: s.aiStrength ?? 100,
+        aiStyle: s.aiStyle ?? "balanced"
       })),
       rules: match.rules,
       notation: match.notation
@@ -142,6 +151,12 @@ const NotationDetailView: React.FC<{
 }> = ({ match, backLabel, onBack }) => {
   const [filterColor, setFilterColor] = useState<ColorIdx | "all">("all");
   const [copied, setCopied] = useState(false);
+  const [paramsOpen, setParamsOpen] = useState(false);
+
+  const ruleSections = useMemo(
+    () => getRulesDetailSections(match.rules),
+    [match.rules]
+  );
 
   const filteredEntries = useMemo<NotationEntry[]>(() => {
     if (filterColor === "all") return match.notation;
@@ -200,6 +215,62 @@ const NotationDetailView: React.FC<{
                 <i style={{ background: COLOR_METAS[c].fill }} />
                 第{idx + 1} {COLOR_METAS[c].shortName}
               </span>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="notation-params-card">
+        <button
+          type="button"
+          className="notation-params-toggle"
+          aria-expanded={paramsOpen}
+          onClick={() => setParamsOpen((v) => !v)}
+        >
+          <span>查看本局完整参数</span>
+          {paramsOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+        </button>
+        {paramsOpen && (
+          <div className="notation-params-body">
+            {match.seats.length > 0 && (
+              <div className="notation-param-group">
+                <div className="notation-param-group-title">参战席位与 AI 配置</div>
+                <div className="notation-param-grid">
+                  {match.seats.map((s) => {
+                    const strength = s.aiStrength ?? 100;
+                    const styleName = formatAiStyleName(s.aiStyle);
+                    return (
+                      <div key={s.colorIdx} className="notation-param-item">
+                        <span className="npi-label">
+                          <i
+                            className="nf-dot"
+                            style={{ background: COLOR_METAS[s.colorIdx].fill }}
+                          />
+                          {COLOR_METAS[s.colorIdx].shortName} · {s.ownerName}
+                        </span>
+                        <strong>
+                          {s.mode === "ai"
+                            ? `大师 ${strength}% / ${styleName}`
+                            : `托管 大师 ${strength}% / ${styleName}`}
+                        </strong>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+            {ruleSections.map((section) => (
+              <div key={section.title} className="notation-param-group">
+                <div className="notation-param-group-title">{section.title}</div>
+                <div className="notation-param-grid">
+                  {section.items.map((item) => (
+                    <div key={item.label} className="notation-param-item">
+                      <span className="npi-label">{item.label}</span>
+                      <strong>{item.value}</strong>
+                    </div>
+                  ))}
+                </div>
+              </div>
             ))}
           </div>
         )}
@@ -362,7 +433,10 @@ export const NotationDrawer: React.FC<NotationDrawerProps> = ({
         .filter((s) => s.mode !== "empty")
         .map((s) => ({
           colorIdx: s.colorIdx,
-          ownerName: s.mode === "ai" ? "电脑 AI" : s.ownerName || "玩家"
+          mode: s.mode,
+          ownerName: s.mode === "ai" ? "电脑 AI" : s.ownerName || "玩家",
+          aiStrength: s.aiStrength ?? 100,
+          aiStyle: s.aiStyle ?? "balanced"
         })),
       rules: state.rules,
       notation: state.notation
@@ -383,7 +457,10 @@ export const NotationDrawer: React.FC<NotationDrawerProps> = ({
       rankings: selectedRecord.rankings,
       seats: selectedRecord.seats.map((s) => ({
         colorIdx: s.colorIdx,
-        ownerName: s.ownerName
+        mode: s.mode,
+        ownerName: s.ownerName,
+        aiStrength: s.aiStrength ?? 100,
+        aiStyle: s.aiStyle ?? "balanced"
       })),
       rules: selectedRecord.rules,
       notation: selectedRecord.notation
@@ -545,12 +622,25 @@ export const NotationDrawer: React.FC<NotationDrawerProps> = ({
                           {isLoading && <Loader2 size={13} className="spin-icon" />}
                         </div>
                         <div className="history-card-seats">
-                          {item.seats.map((s) => (
-                            <span key={s.colorIdx} className="notation-rank-chip">
-                              <i style={{ background: COLOR_METAS[s.colorIdx].fill }} />
-                              {COLOR_METAS[s.colorIdx].shortName}·{s.ownerName}
-                            </span>
-                          ))}
+                          {item.seats.map((s) => {
+                            const strength = s.aiStrength ?? 100;
+                            const styleName = formatAiStyleName(s.aiStyle);
+                            const aiBadge =
+                              s.mode === "ai"
+                                ? `AI ${strength}%·${styleName}`
+                                : `托管${strength}%·${styleName}`;
+                            return (
+                              <span
+                                key={s.colorIdx}
+                                className="notation-rank-chip"
+                                title={formatSeatSummaryText(s)}
+                              >
+                                <i style={{ background: COLOR_METAS[s.colorIdx].fill }} />
+                                {COLOR_METAS[s.colorIdx].shortName}·
+                                {s.mode === "ai" ? aiBadge : `${s.ownerName} (${aiBadge})`}
+                              </span>
+                            );
+                          })}
                         </div>
                       </button>
                     );

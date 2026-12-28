@@ -244,7 +244,9 @@ export class GameTable {
       .map((s) => ({
         colorIdx: s.colorIdx,
         mode: s.mode,
-        ownerName: s.mode === "ai" ? "电脑 AI" : s.ownerName || "玩家"
+        ownerName: s.mode === "ai" ? "电脑 AI" : s.ownerName || "玩家",
+        aiStrength: s.aiStrength ?? 100,
+        aiStyle: s.aiStyle ?? "balanced"
       }));
     return {
       matchId:
