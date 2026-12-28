@@ -4,6 +4,7 @@ import {
   Bot,
   CircleDashed,
   Check,
+  X,
   LogOut,
   Play,
   WifiOff,
@@ -134,6 +135,11 @@ export const SeatBar: React.FC<SeatBarProps> = ({
                     <span className="seat-tag tag-primary">主力</span>
                   )}
                   {isMine && <span className="seat-tag tag-me">我</span>}
+                  {isSetup && isMine && (
+                    <span className={`seat-tag ${seat.ready ? "tag-ready" : "tag-unready"}`}>
+                      {seat.ready ? "已准备" : "未准备"}
+                    </span>
+                  )}
                   {rankIdx >= 0 && (
                     <span className="seat-tag tag-rank">第 {rankIdx + 1} 名</span>
                   )}
@@ -282,12 +288,13 @@ export const SeatBar: React.FC<SeatBarProps> = ({
                         <>
                           <button
                             type="button"
-                            className={`btn-xs ${seat.ready ? "btn-ready-on" : "btn-ready-off"}`}
+                            className={`btn-xs ${seat.ready ? "btn-ready-cancel" : "btn-ready-go"}`}
                             onClick={() => onSetReady(!seat.ready)}
                             disabled={!connected}
+                            title={seat.ready ? "取消准备状态 (Enter)" : "确认准备开局 (Enter)"}
                           >
-                            <Check size={12} />
-                            {seat.ready ? "已准备" : "准备"}
+                            {seat.ready ? <X size={12} /> : <Check size={12} />}
+                            {seat.ready ? "取消准备" : "点击准备"}
                           </button>
                           <button
                             type="button"
@@ -417,8 +424,9 @@ export const SeatBar: React.FC<SeatBarProps> = ({
                 disabled={!connected}
                 title="按 Enter 切换准备"
               >
-                <Check size={15} />
-                {mySeat.ready ? "取消准备" : "我已准备"}
+                {mySeat.ready ? <X size={15} /> : <Check size={15} />}
+                {mySeat.ready ? "取消准备" : "点击准备"}
+                <kbd className={`btn-kbd ${mySeat.ready ? "" : "on-primary"}`}>Enter</kbd>
               </button>
             )}
             <button

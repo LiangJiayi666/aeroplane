@@ -374,6 +374,28 @@ export default function App() {
         return;
       }
 
+      // Q: Toggle notation drawer
+      if (keyLower === "q" && !e.shiftKey) {
+        e.preventDefault();
+        setNotationOpen((v) => {
+          const next = !v;
+          if (next) setRulesOpen(false);
+          return next;
+        });
+        return;
+      }
+
+      // G: Toggle rules drawer
+      if (keyLower === "g" && !e.shiftKey) {
+        e.preventDefault();
+        setRulesOpen((v) => {
+          const next = !v;
+          if (next) setNotationOpen(false);
+          return next;
+        });
+        return;
+      }
+
       // F: Toggle fullscreen
       if (keyLower === "f") {
         e.preventDefault();
@@ -630,6 +652,7 @@ export default function App() {
           >
             <Compass size={14} />
             <span className="hide-xs">旋转视角</span>
+            <kbd className="hdr-kbd hide-xs">R</kbd>
           </button>
 
           {/* Fullscreen toggle */}
@@ -641,6 +664,7 @@ export default function App() {
           >
             {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
             <span className="hide-xs">{isFullscreen ? "退出全屏" : "全屏"}</span>
+            <kbd className="hdr-kbd hide-xs">F</kbd>
           </button>
 
           {/* Audio controls */}
@@ -682,7 +706,7 @@ export default function App() {
                 return next;
               });
             }}
-            title="查看与下载对局棋谱"
+            title="查看与下载对局棋谱 (快捷键 Q)"
           >
             <BookOpen size={14} />
             <span>棋谱</span>
@@ -691,6 +715,7 @@ export default function App() {
             ) : state.matchHistory.length > 0 ? (
               <strong className="hdr-count-badge">{state.matchHistory.length}局</strong>
             ) : null}
+            <kbd className="hdr-kbd hide-xs">Q</kbd>
           </button>
 
           {/* Rules drawer toggle */}
@@ -704,12 +729,14 @@ export default function App() {
                 return next;
               });
             }}
+            title="打开规则设置 (快捷键 G)"
           >
             <SlidersHorizontal size={14} />
             <span>规则</span>
             {state.rules.tornado.enabled && (
               <span className="mini-dot-tornado" title="已启用龙卷风" />
             )}
+            <kbd className="hdr-kbd hide-xs">G</kbd>
           </button>
 
           {/* Restart button */}
@@ -723,6 +750,7 @@ export default function App() {
             >
               <RotateCcw size={14} />
               <span className="hide-xs">重开</span>
+              <kbd className="hdr-kbd hide-xs">Shift+R</kbd>
             </button>
           )}
         </div>
@@ -1002,8 +1030,10 @@ export default function App() {
                         type="button"
                         className="btn btn-ghost"
                         onClick={() => actions.respondRestart(false)}
+                        title="按 Esc / N 取消邀请"
                       >
                         取消邀请
+                        <kbd className="btn-kbd">Esc</kbd>
                       </button>
                     </>
                   ) : (
@@ -1016,6 +1046,7 @@ export default function App() {
                       >
                         <X size={15} />
                         拒绝
+                        <kbd className="btn-kbd">Esc</kbd>
                       </button>
                       <button
                         type="button"
@@ -1025,6 +1056,7 @@ export default function App() {
                       >
                         <Check size={15} />
                         同意重开
+                        <kbd className="btn-kbd on-primary">Enter</kbd>
                       </button>
                     </>
                   )}
@@ -1047,6 +1079,7 @@ export default function App() {
                 >
                   <RotateCcw size={16} />
                   再来一局
+                  <kbd className="btn-kbd on-primary">Enter</kbd>
                 </button>
               </div>
             )}
@@ -1088,8 +1121,10 @@ export default function App() {
                   type="button"
                   className="btn btn-secondary"
                   onClick={() => actions.respondRestart(false)}
+                  title="按 Esc / N 取消申请"
                 >
                   取消申请
+                  <kbd className="btn-kbd">Esc</kbd>
                 </button>
               ) : (
                 <>
@@ -1101,6 +1136,7 @@ export default function App() {
                   >
                     <X size={15} />
                     拒绝
+                    <kbd className="btn-kbd">Esc</kbd>
                   </button>
                   <button
                     type="button"
@@ -1110,6 +1146,7 @@ export default function App() {
                   >
                     <Check size={15} />
                     同意重开
+                    <kbd className="btn-kbd on-primary">Enter</kbd>
                   </button>
                 </>
               )}

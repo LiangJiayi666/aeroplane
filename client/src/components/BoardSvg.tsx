@@ -42,7 +42,7 @@ const CONFETTI_COLORS = [
   COLOR_METAS[1].fill,
   COLOR_METAS[2].fill,
   COLOR_METAS[3].fill,
-  "#2F6F6D",
+  "#4E7FB3",
   "#521220"
 ];
 
@@ -66,10 +66,10 @@ const MICRO_OFFSETS: Record<number, Array<[number, number]>> = {
 };
 
 // Flat matte semantic accents harmonized with the 4-color palette
-const ACCENT_GOAL = "#2F6F6D";
+const ACCENT_GOAL = "#B5892A";
 const ACCENT_CAPTURE = COLOR_METAS[0].fill;
-const ACCENT_TORNADO = "#4F6272";
-const ACCENT_TORNADO_PRESET = "#2F6F6D";
+const ACCENT_TORNADO = "#3E6D9C";
+const ACCENT_TORNADO_PRESET = "#4E7FB3";
 const ACCENT_TORNADO_SPOT = COLOR_METAS[1].stroke;
 const ACCENT_JUMP_FLY = COLOR_METAS[1].stroke;
 const ACCENT_MOVE = COLOR_METAS[2].stroke;
@@ -262,7 +262,7 @@ function TornadoVortex({
   highlighted?: boolean;
 }) {
   const strokeMain = isPreset ? ACCENT_TORNADO_PRESET : ACCENT_TORNADO;
-  const strokeAlt = isPreset ? "#5C8E8B" : COLOR_METAS[2].stroke;
+  const strokeAlt = isPreset ? "#7FA4CC" : COLOR_METAS[2].stroke;
   const badgeBg = isPreset ? ACCENT_TORNADO_PRESET : highlighted ? ACCENT_TORNADO_SPOT : INK_PRIMARY;
   return (
     <g transform={`translate(${x}, ${y})`}>
@@ -302,7 +302,7 @@ function TornadoVortex({
           cx="0"
           cy="0"
           r={isPreset ? 20 : 22.5}
-          fill={isPreset ? "#E6F0EF" : "#EAEEF2"}
+          fill={isPreset ? "#E1ECF7" : "#E8EFF7"}
           stroke={strokeMain}
           strokeWidth={isPreset ? 2 : 2.5}
           strokeDasharray={isPreset ? "6 4" : "10 5"}

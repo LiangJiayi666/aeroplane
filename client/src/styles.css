@@ -34,10 +34,10 @@
   --accent-mauve-dark: #321C44;
   --accent-mauve-soft: #E3D8EE;
 
-  --accent-tornado: #4E7A7B;
-  --accent-tornado-soft: #E4EFEF;
-  --accent-ok: #4F775A;
-  --accent-ok-soft: #E5EFE7;
+  --accent-tornado: #3E6D9C;
+  --accent-tornado-soft: #E1ECF7;
+  --accent-ok: #3B6491;
+  --accent-ok-soft: #DCE8F5;
 
   --radius-xs: 6px;
   --radius-sm: 9px;
@@ -277,6 +277,43 @@ button:disabled {
   background: var(--accent-wine-soft);
   border-color: var(--accent-wine);
   color: var(--accent-wine);
+}
+
+.hdr-kbd {
+  font-family: inherit;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: var(--bg-surface-well);
+  border: 1px solid var(--border-strong);
+  color: var(--text-muted);
+}
+
+.hdr-btn.is-active .hdr-kbd {
+  background: rgba(255, 255, 255, 0.2);
+  border-color: rgba(255, 255, 255, 0.4);
+  color: #FFFFFF;
+}
+
+.btn-kbd {
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--bg-surface-well);
+  border: 1px solid var(--border-strong);
+  color: var(--text-sub);
+  margin-left: 2px;
+}
+
+.btn-kbd.on-primary {
+  background: rgba(255, 255, 255, 0.22);
+  border-color: rgba(255, 255, 255, 0.45);
+  color: #FFFFFF;
 }
 
 .mini-dot-tornado {
@@ -776,6 +813,41 @@ button:disabled {
   color: #FFFFFF;
 }
 
+.tag-ready {
+  background: var(--accent-ok);
+  color: #FFFFFF;
+}
+
+.tag-unready {
+  background: var(--bg-surface-well);
+  color: var(--text-muted);
+  border: 1px solid var(--border-subtle);
+}
+
+.btn-ready-go,
+.btn-ready-cta {
+  background: var(--accent-ok);
+  border-color: var(--accent-ok);
+  color: #FFFFFF;
+}
+
+.btn-ready-go:hover:not(:disabled),
+.btn-ready-cta:hover:not(:disabled) {
+  background: var(--accent-periwinkle-dark);
+  border-color: var(--accent-periwinkle-dark);
+}
+
+.btn-ready-cancel {
+  background: var(--bg-surface);
+  border-color: var(--border-strong);
+  color: var(--text-sub);
+}
+
+.btn-ready-cancel:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-main);
+}
+
 .btn-ready-on {
   background: var(--accent-ok-soft);
   border-color: var(--accent-ok);
@@ -786,12 +858,6 @@ button:disabled {
   background: var(--accent-brass-soft);
   border-color: var(--accent-brass);
   color: var(--accent-brass-dark);
-}
-
-.btn-ready-cta {
-  background: var(--accent-ok-soft);
-  border-color: var(--accent-ok);
-  color: var(--accent-ok);
 }
 
 .ready-pill {
@@ -1605,7 +1671,7 @@ button:disabled {
 .mtag-cap { background: var(--accent-wine-soft); color: var(--accent-wine); }
 .mtag-tornado { background: var(--accent-tornado-soft); color: var(--accent-tornado); }
 .mtag-bounce { background: var(--accent-brass-soft); color: var(--accent-brass-dark); }
-.mtag-goal { background: var(--accent-ok-soft); color: var(--accent-ok); }
+.mtag-goal { background: var(--accent-brass-soft); color: var(--accent-brass-dark); }
 
 /* Opponent Wait Card */
 .opponent-wait-card {
@@ -1866,7 +1932,7 @@ button:disabled {
 
 .rule-group-tornado {
   border-color: var(--accent-tornado);
-  background: #FBFDFD;
+  background: #F8FBFE;
 }
 
 .rule-group-head {
@@ -2220,7 +2286,7 @@ button:disabled {
 }
 
 .btn-tornado-place:hover:not(:disabled) {
-  background: #D5E7E7;
+  background: #D2E3F4;
 }
 
 .btn-tornado-place.is-editing {
