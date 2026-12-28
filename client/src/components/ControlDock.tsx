@@ -396,9 +396,17 @@ export const ControlDock: React.FC<ControlDockProps> = ({
         <div className="plane-grid">
           {myPieces.map((piece) => {
             const st = getPieceStatusLabel(piece);
-            const matchingMoves = isMyTurnToMove
+            const directMoves = isMyTurnToMove
               ? legalMoves.filter((m) => m.pieceIds.includes(piece.id))
               : [];
+            const hasStackMove = directMoves.some(
+              (m) => m.kind === "move_stack" || m.kind === "split_stack"
+            );
+            const matchingMoves = hasStackMove
+              ? legalMoves.filter(
+                  (m) => m.fromNodeId === directMoves[0].fromNodeId
+                )
+              : directMoves;
             const canClick = matchingMoves.length > 0;
             const isHovered =
               hoveredMoveId !== null &&

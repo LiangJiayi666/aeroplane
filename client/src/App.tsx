@@ -247,10 +247,19 @@ export default function App() {
         const pieceIdx = Number(e.key) - 1;
         const myColorKey = COLOR_METAS[state.activeColorIdx].key;
         const targetPieceId = `${myColorKey}_${pieceIdx}`;
-        const matches = state.legalMoves.filter((m) =>
+        const directMatches = state.legalMoves.filter((m) =>
           m.pieceIds.includes(targetPieceId)
         );
-        if (matches.length === 0) return;
+        if (directMatches.length === 0) return;
+
+        const hasStackMove = directMatches.some(
+          (m) => m.kind === "move_stack" || m.kind === "split_stack"
+        );
+        const matches = hasStackMove
+          ? state.legalMoves.filter(
+              (m) => m.fromNodeId === directMatches[0].fromNodeId
+            )
+          : directMatches;
 
         e.preventDefault();
         soundEngine.unlock();
