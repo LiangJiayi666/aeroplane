@@ -868,9 +868,12 @@ export function chooseMasterAiMove(
         // So keep baseTakeoff moderate to balance against flying/capturing/goal without blindly overriding winning plays.
         score += baseTakeoff * scarcityMult * weights.wTakeoff;
       }
-    } else if (rep.state === "launch") {
-      // Leaving launch pad onto active track starts racing & frees launch pad
-      score += 6;
+    } else if (rep.state === "launch" && !wasRepelled) {
+      const postRep = postMyPieces.find((p) => p.id === rep.id);
+      if (postRep && postRep.state !== "launch") {
+        // Leaving launch pad onto active track starts racing & frees launch pad
+        score += 6;
+      }
     }
 
     // 6. Focus bonus on top `neededPieces` runners (piecesToWin optimization)

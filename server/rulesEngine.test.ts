@@ -1951,3 +1951,24 @@ test("winEndMode first_winner: breaks equal-goal ties by remaining on-board relS
   assert.equal(sumOf(1), 1);
   assert.deepEqual(finalState.rankings, [0, 2, 1]);
 });
+
+test("aiEngine: does not bounce off step-1 roadblock back to launch to farm exit bonus", () => {
+  const rules = baseRules({
+    stackEnabled: true,
+    stackRoadblock: true,
+    stackCombat: "majority_or_mutual",
+    enableJump: false,
+    enableFlight: false
+  });
+  const step1Ring = relStepToRingIndex(0, 1);
+  const blueRel = ringIndexToRelStep(2, step1Ring)!;
+  const pieces = [
+    makePiece(0, 0, "launch", 0),   // roll 3 hits enemy 2-stack at step 1 -> bounces back to launch!
+    makePiece(0, 1, "track", 20),   // safe alternative: advances 20 -> 23
+    makePiece(2, 0, "track", blueRel),
+    makePiece(2, 1, "track", blueRel)
+  ];
+  const moves = computeLegalMoves(pieces, 0, 3, rules, []);
+  const chosen = chooseMasterAiMove(moves, pieces, rules, 0, [], { dice: 3 });
+  assert.equal(chosen.pieceIds[0], "red_1", "Should advance track piece instead of bouncing back onto launch");
+});
