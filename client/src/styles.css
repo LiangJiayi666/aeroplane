@@ -2660,6 +2660,258 @@ button:disabled {
   flex: 1;
 }
 
+/* =========================================================
+   Match Notation (棋谱) Drawer (Flat Matte, Zero Gradients)
+   ========================================================= */
+
+.hdr-count-badge {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--bg-surface-well);
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+}
+
+.notation-backdrop {
+  z-index: 68;
+}
+
+.notation-drawer {
+  z-index: 70;
+  width: min(95vw, 456px);
+}
+
+.notation-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 18px;
+}
+
+.notation-meta-card {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-sub);
+}
+
+.notation-meta-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.notation-meta-rankings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-top: 3px;
+}
+
+.notation-rank-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--bg-surface-alt);
+  border: 1px solid var(--border-subtle);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.notation-rank-chip i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.notation-export-bar {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.notation-export-bar .btn-xs {
+  height: 32px;
+  font-size: 12px;
+}
+
+.notation-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.notation-filter-bar .pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.nf-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.notation-dice-stats {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 5px;
+}
+
+.notation-dice-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 5px 4px;
+  border-radius: 7px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  font-size: 11px;
+}
+
+.notation-dice-stat .nds-face {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.notation-dice-stat strong {
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+}
+
+.notation-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.notation-row {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-left: 3.5px solid var(--nr-accent, var(--border-strong));
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.notation-row-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.nr-seq {
+  font-weight: 800;
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+}
+
+.nr-round {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--bg-surface-well);
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.nr-actor {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.nr-actor i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.nr-actor small {
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.notation-dice-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-brass-soft);
+  border: 1px solid var(--accent-brass);
+  color: var(--accent-brass-dark);
+  font-size: 10px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.nr-time {
+  font-size: 10px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.notation-row-body {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-main);
+}
+
+.nr-muted {
+  color: var(--text-muted);
+}
+
+.notation-tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.notation-tags em {
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-surface-well);
+  color: var(--text-sub);
+}
+
+.winner-notation-row {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 10px;
+}
+
+.winner-notation-btn {
+  padding: 5px 12px;
+  font-size: 12px;
+}
+
 .dock-header-right {
   display: inline-flex;
   align-items: center;

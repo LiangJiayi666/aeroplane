@@ -16,7 +16,8 @@ import {
   WifiOff,
   Plane,
   Maximize2,
-  Minimize2
+  Minimize2,
+  BookOpen
 } from "lucide-react";
 import { COLOR_METAS } from "@shared/board";
 import type { ColorIdx } from "@shared/types";
@@ -26,6 +27,7 @@ import { BoardSvg } from "./components/BoardSvg";
 import { SeatBar } from "./components/SeatBar";
 import { ControlDock } from "./components/ControlDock";
 import { RulesDrawer } from "./components/RulesDrawer";
+import { NotationDrawer } from "./components/NotationDrawer";
 import { EventLog } from "./components/EventLog";
 
 export default function App() {
@@ -53,6 +55,7 @@ export default function App() {
 
   // UI view state
   const [rulesOpen, setRulesOpen] = useState(false);
+  const [notationOpen, setNotationOpen] = useState(false);
   const [rotateOffset, setRotateOffset] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [hoveredMoveId, setHoveredMoveId] = useState<string | null>(null);
@@ -587,11 +590,37 @@ export default function App() {
             />
           </div>
 
+          {/* Notation drawer toggle */}
+          <button
+            type="button"
+            className={`hdr-pill hdr-btn ${notationOpen ? "is-active" : ""}`}
+            onClick={() => {
+              setNotationOpen((v) => {
+                const next = !v;
+                if (next) setRulesOpen(false);
+                return next;
+              });
+            }}
+            title="查看与下载对局棋谱"
+          >
+            <BookOpen size={14} />
+            <span>棋谱</span>
+            {state.notation.length > 0 && (
+              <strong className="hdr-count-badge">{state.notation.length}</strong>
+            )}
+          </button>
+
           {/* Rules drawer toggle */}
           <button
             type="button"
             className={`hdr-pill hdr-btn ${rulesOpen ? "is-active" : ""}`}
-            onClick={() => setRulesOpen((v) => !v)}
+            onClick={() => {
+              setRulesOpen((v) => {
+                const next = !v;
+                if (next) setNotationOpen(false);
+                return next;
+              });
+            }}
           >
             <SlidersHorizontal size={14} />
             <span>规则</span>
@@ -782,6 +811,13 @@ export default function App() {
         onDeletePreset={actions.deletePreset}
       />
 
+      {/* Notation Drawer */}
+      <NotationDrawer
+        open={notationOpen}
+        state={state}
+        onClose={() => setNotationOpen(false)}
+      />
+
       {/* Winner Celebration Overlay (waits for final move animation) */}
       {isFinished && !isAnimating && winnerMeta && !hideWinnerOverlay && (
         <div className="winner-overlay" role="dialog" aria-modal="true" aria-label="对局结算">
@@ -839,6 +875,17 @@ export default function App() {
                   );
                 }
               )}
+            </div>
+
+            <div className="winner-notation-row">
+              <button
+                type="button"
+                className="btn-xs btn-secondary winner-notation-btn"
+                onClick={() => setNotationOpen(true)}
+              >
+                <BookOpen size={13} />
+                查看 / 下载棋谱 ({state.notation.length} 步)
+              </button>
             </div>
 
             {restartReq ? (

@@ -979,3 +979,72 @@ test("gameTable: mutual requestRestart resets immediately & hidden ack does not 
   table.onRequestRestart("s1");
   table.onRequestRestart("s2");
 });
+
+test("gameTable: records structured notation entries for no_move, takeoff, move, and resets cleanly", () => {
+  let nextDice = 2;
+  const table = new GameTable(
+    {
+      emitState: () => {},
+      emitGameEvents: () => {},
+      emitRulesChanged: () => {},
+      emitError: () => {}
+    },
+    { persistRules: false, rollDice: () => nextDice }
+  );
+
+  table.onConnect("s1", "tok1", "棋手甲");
+  table.onConnect("s2", "tok2", "棋手乙");
+  table.onSeatClaim("s1", 0);
+  table.onSeatClaim("s2", 2);
+  table.onRulesUpdate("s1", { takeoffRolls: [6], startingOnLaunch: 0, extraRollOnSix: true });
+  table.onSeatReady("s1", true);
+  table.onSeatReady("s2", true);
+
+  assert.equal(table.getState().notation.length, 0);
+  assert.notEqual(table.getState().gameStartedAt, null);
+
+  // 1) s1 rolls 2 -> no legal move
+  nextDice = 2;
+  table.onGameRoll("s1");
+  table.onAnimDone("s1");
+  let notation = table.getState().notation;
+  assert.equal(notation.length, 1);
+  assert.equal(notation[0].seq, 1);
+  assert.equal(notation[0].dice, 2);
+  assert.equal(notation[0].action, "no_move");
+  assert.ok(notation[0].tags.includes("无可行棋"));
+
+  // 2) s2 rolls 6 -> takeoff
+  nextDice = 6;
+  table.onGameRoll("s2");
+  const takeoffMove = table.getState().legalMoves[0];
+  table.onGameMove("s2", takeoffMove.moveId);
+  table.onAnimDone("s2");
+  notation = table.getState().notation;
+  assert.equal(notation.length, 2);
+  assert.equal(notation[1].seq, 2);
+  assert.equal(notation[1].action, "takeoff");
+  assert.equal(notation[1].fromLabel, "机库");
+  assert.equal(notation[1].toLabel, "起飞坪");
+  assert.ok(notation[1].tags.includes("起飞"));
+  assert.ok(notation[1].tags.includes("6点再掷"));
+
+  // 3) s2 extra roll 4 -> move onto outer ring
+  nextDice = 4;
+  table.onGameRoll("s2");
+  const walkMove = table.getState().legalMoves[0];
+  table.onGameMove("s2", walkMove.moveId);
+  table.onAnimDone("s2");
+  notation = table.getState().notation;
+  assert.equal(notation.length, 3);
+  assert.equal(notation[2].action, "move");
+  assert.equal(notation[2].fromLabel, "起飞坪");
+  assert.ok(notation[2].toLabel.startsWith("外环 "));
+  assert.ok(notation[2].summary.includes("棋手乙"));
+
+  // 4) Reset clears notation cleanly
+  table.onRequestRestart("s1");
+  table.onRequestRestart("s2");
+  assert.equal(table.getState().notation.length, 0);
+  assert.equal(table.getState().gameStartedAt, null);
+});
