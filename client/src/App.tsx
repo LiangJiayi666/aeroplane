@@ -231,11 +231,41 @@ export default function App() {
 
       const keyLower = e.key.toLowerCase();
 
-      // R: Rotate board 90 degrees counter-clockwise
+      // Shift+R: Request restart (or accept pending restart invite); R: Rotate board 90° CCW
       if (keyLower === "r") {
+        if (e.shiftKey) {
+          if (connected && state.phase !== "setup" && !rulesOpen && !notationOpen) {
+            e.preventDefault();
+            if (state.restartRequest === null) {
+              actions.requestRestart();
+            } else if (state.restartRequest.fromToken !== playerToken) {
+              actions.respondRestart(true);
+            }
+          }
+          return;
+        }
         e.preventDefault();
         rotateBoardCCW();
         return;
+      }
+
+      // Y / N: Respond to pending restart confirmation modal
+      if (
+        state.restartRequest !== null &&
+        connected &&
+        !rulesOpen &&
+        !notationOpen
+      ) {
+        if (keyLower === "y" && state.restartRequest.fromToken !== playerToken) {
+          e.preventDefault();
+          actions.respondRestart(true);
+          return;
+        }
+        if (keyLower === "n") {
+          e.preventDefault();
+          actions.respondRestart(false);
+          return;
+        }
       }
 
       // 1 / 2 / 3 / 4: Command player's own plane #1..#4
@@ -286,19 +316,44 @@ export default function App() {
         return;
       }
 
-      // Enter: Confirm whole-stack move on selected stack node
-      if (e.key === "Enter" && isMyTurnToMove && selectedStackNodeId) {
-        const nodeMoves = state.legalMoves.filter(
-          (m) => m.fromNodeId === selectedStackNodeId
-        );
-        const stackMove =
-          nodeMoves.find((m) => m.kind === "move_stack") ?? nodeMoves[0];
-        if (stackMove) {
-          e.preventDefault();
-          soundEngine.unlock();
-          setSelectedStackNodeId(null);
-          setHoveredMoveId(null);
-          actions.chooseMove(stackMove.moveId);
+      // Enter: Accept restart / toggle ready / rematch / confirm whole-stack move
+      if (e.key === "Enter") {
+        if (!rulesOpen && !notationOpen && connected) {
+          if (state.restartRequest !== null) {
+            if (state.restartRequest.fromToken !== playerToken) {
+              e.preventDefault();
+              actions.respondRestart(true);
+            }
+            return;
+          }
+          if (state.phase === "setup") {
+            e.preventDefault();
+            if (activeMySeat) {
+              actions.setReady(!activeMySeat.ready);
+            } else {
+              actions.startGame();
+            }
+            return;
+          }
+          if (state.phase === "finished") {
+            e.preventDefault();
+            actions.requestRestart();
+            return;
+          }
+        }
+        if (isMyTurnToMove && selectedStackNodeId) {
+          const nodeMoves = state.legalMoves.filter(
+            (m) => m.fromNodeId === selectedStackNodeId
+          );
+          const stackMove =
+            nodeMoves.find((m) => m.kind === "move_stack") ?? nodeMoves[0];
+          if (stackMove) {
+            e.preventDefault();
+            soundEngine.unlock();
+            setSelectedStackNodeId(null);
+            setHoveredMoveId(null);
+            actions.chooseMove(stackMove.moveId);
+          }
         }
         return;
       }
@@ -326,8 +381,21 @@ export default function App() {
         return;
       }
 
-      // Escape: Close transient selection
+      // Escape: Close drawer / reject or cancel restart modal / clear transient selection
       if (e.key === "Escape") {
+        if (rulesOpen) {
+          setRulesOpen(false);
+          return;
+        }
+        if (notationOpen) {
+          setNotationOpen(false);
+          return;
+        }
+        if (state.restartRequest !== null && connected) {
+          e.preventDefault();
+          actions.respondRestart(false);
+          return;
+        }
         setSelectedStackNodeId(null);
       }
     };
@@ -339,6 +407,10 @@ export default function App() {
     isMyTurnToMove,
     selectedStackNodeId,
     connected,
+    activeMySeat,
+    playerToken,
+    rulesOpen,
+    notationOpen,
     actions
   ]);
 
@@ -647,7 +719,7 @@ export default function App() {
               className="hdr-pill hdr-btn hdr-restart"
               onClick={actions.requestRestart}
               disabled={!connected || restartReq !== null}
-              title="申请重新开局"
+              title="申请重新开局 (Shift+R)"
             >
               <RotateCcw size={14} />
               <span className="hide-xs">重开</span>
@@ -940,6 +1012,7 @@ export default function App() {
                         type="button"
                         className="btn btn-secondary"
                         onClick={() => actions.respondRestart(false)}
+                        title="按 Esc / N 拒绝"
                       >
                         <X size={15} />
                         拒绝
@@ -948,6 +1021,7 @@ export default function App() {
                         type="button"
                         className="btn btn-primary"
                         onClick={() => actions.respondRestart(true)}
+                        title="按 Enter / Y 同意重开"
                       >
                         <Check size={15} />
                         同意重开
@@ -969,6 +1043,7 @@ export default function App() {
                   type="button"
                   className="btn btn-primary"
                   onClick={actions.requestRestart}
+                  title="按 Enter 再来一局"
                 >
                   <RotateCcw size={16} />
                   再来一局
@@ -1022,6 +1097,7 @@ export default function App() {
                     type="button"
                     className="btn btn-secondary"
                     onClick={() => actions.respondRestart(false)}
+                    title="按 Esc / N 拒绝"
                   >
                     <X size={15} />
                     拒绝
@@ -1030,6 +1106,7 @@ export default function App() {
                     type="button"
                     className="btn btn-primary"
                     onClick={() => actions.respondRestart(true)}
+                    title="按 Enter / Y 同意重开"
                   >
                     <Check size={15} />
                     同意重开

@@ -415,6 +415,7 @@ export const SeatBar: React.FC<SeatBarProps> = ({
                 className={`btn btn-sm ${mySeat.ready ? "btn-secondary" : "btn-ready-cta"}`}
                 onClick={() => onSetReady(!mySeat.ready)}
                 disabled={!connected}
+                title="按 Enter 切换准备"
               >
                 <Check size={15} />
                 {mySeat.ready ? "取消准备" : "我已准备"}
