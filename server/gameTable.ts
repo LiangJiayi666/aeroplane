@@ -2,6 +2,7 @@ import { randomInt } from "node:crypto";
 import { COLOR_METAS, formatNodeLabel, getPieceNodeId } from "../shared/board.js";
 import type {
   ActiveTornado,
+  AiStyle,
   AnimationEvent,
   AnimationSpeed,
   ColorIdx,
@@ -187,7 +188,9 @@ export class GameTable {
       ownerName: null,
       connected: false,
       ready: false,
-      autoPlay: false
+      autoPlay: false,
+      aiStrength: 100,
+      aiStyle: "balanced"
     }));
     this.presets = loadAllPresets();
     const remembered = this.persistRules ? loadLastRules() : null;
@@ -600,6 +603,8 @@ export class GameTable {
     seat.connected = false;
     seat.ready = false;
     seat.autoPlay = false;
+    seat.aiStrength = 100;
+    seat.aiStyle = "balanced";
     this.addLog(`${session.playerName} 离开了${COLOR_METAS[colorIdx].name}`, colorIdx, "info");
     this.broadcastState();
   }
@@ -624,6 +629,10 @@ export class GameTable {
       seat.ownerName = mode === "ai" ? "电脑 AI" : null;
       seat.connected = mode === "ai";
       seat.ready = mode === "ai";
+      if (mode === "empty") {
+        seat.aiStrength = 100;
+        seat.aiStyle = "balanced";
+      }
     } else if (seat.ownerToken === null) {
       seat.ownerName = null;
       seat.connected = false;
@@ -723,6 +732,62 @@ export class GameTable {
         this.aiTimer = null;
       }
     }
+  }
+
+  public onSeatSetAiConfig(
+    socketId: string,
+    colorIdx: unknown,
+    rawStrength: unknown,
+    rawStyle: unknown
+  ): void {
+    const session = this.getSession(socketId);
+    if (!session) return;
+    if (!isColorIdx(colorIdx)) {
+      this.broadcaster.emitError(socketId, "无效的座位颜色");
+      return;
+    }
+
+    const seat = this.seats[colorIdx];
+    if (seat.mode === "empty") {
+      this.broadcaster.emitError(socketId, "空位无法设置 AI 强度");
+      return;
+    }
+    if (seat.mode === "human" && seat.ownerToken !== session.playerToken) {
+      this.broadcaster.emitError(socketId, "只能调整自己座位的托管 AI 设置");
+      return;
+    }
+
+    let changed = false;
+    if (rawStrength !== undefined) {
+      const n = Number(rawStrength);
+      if (Number.isFinite(n)) {
+        const clamped = Math.max(25, Math.min(100, Math.round(n)));
+        if ((seat.aiStrength ?? 100) !== clamped) {
+          seat.aiStrength = clamped;
+          changed = true;
+        }
+      }
+    }
+    if (rawStyle === "balanced" || rawStyle === "aggressive" || rawStyle === "defensive") {
+      if ((seat.aiStyle ?? "balanced") !== rawStyle) {
+        seat.aiStyle = rawStyle;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+
+    const styleNames: Record<AiStyle, string> = {
+      balanced: "均衡",
+      aggressive: "进攻",
+      defensive: "稳健"
+    };
+    const roleLabel = seat.mode === "human" ? "托管 AI" : " AI";
+    this.addLog(
+      `${session.playerName} 将${COLOR_METAS[colorIdx].name}${roleLabel} 设为 大师 ${seat.aiStrength ?? 100}% · ${styleNames[seat.aiStyle ?? "balanced"]}`,
+      colorIdx,
+      "info"
+    );
+    this.broadcastState();
   }
 
   public onSeatReady(socketId: string, ready: unknown): void {
@@ -1547,7 +1612,9 @@ export class GameTable {
             consecutiveSixes: this.consecutiveSixes,
             lastMovedPieceId: this.lastMovedPieceIdByColor.get(this.activeColorIdx) ?? null,
             activeColors: this.activeColors,
-            rankings: this.rankings
+            rankings: this.rankings,
+            aiStrength: currentSeat.aiStrength ?? 100,
+            aiStyle: currentSeat.aiStyle ?? "balanced"
           }
         );
         this.performMove(chosen);

@@ -3,6 +3,7 @@ import { io, type Socket } from "socket.io-client";
 import { BOARD_NODES, ringIndexToRelStep } from "@shared/board";
 import type {
   ActiveTornado,
+  AiStyle,
   AnimationEvent,
   ColorIdx,
   GameEventsPayload,
@@ -948,6 +949,8 @@ export function useGameSocket() {
       takeoverSeat: (colorIdx: ColorIdx) => emit("seat:takeover", { colorIdx }),
       setAutoPlay: (autoPlay: boolean, colorIdx?: ColorIdx) =>
         emit("seat:setAutoPlay", colorIdx !== undefined ? { colorIdx, autoPlay } : { autoPlay }),
+      setSeatAiConfig: (colorIdx: ColorIdx, config: { aiStrength?: number; aiStyle?: AiStyle }) =>
+        emit("seat:setAiConfig", { colorIdx, ...config }),
       setReady: (ready: boolean) => emit("seat:ready", { ready }),
       updateRules: (rules: RulesConfig, summary?: string) =>
         emit("rules:update", summary ? { rules, summary } : { rules }),

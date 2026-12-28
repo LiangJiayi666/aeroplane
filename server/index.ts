@@ -144,6 +144,18 @@ io.on("connection", (socket) => {
     table.onSeatSetAutoPlay(socket.id, payload?.colorIdx, payload?.autoPlay);
   });
 
+  socket.on(
+    "seat:setAiConfig",
+    (payload?: { colorIdx?: unknown; aiStrength?: unknown; aiStyle?: unknown }) => {
+      table.onSeatSetAiConfig(
+        socket.id,
+        payload?.colorIdx,
+        payload?.aiStrength,
+        payload?.aiStyle
+      );
+    }
+  );
+
   socket.on("seat:ready", (payload?: { ready?: unknown }) => {
     table.onSeatReady(socket.id, payload?.ready);
   });

@@ -3017,6 +3017,68 @@ button:disabled {
   animation: spin 0.9s linear infinite;
 }
 
+/* Per-seat & autopilot Master AI controls (flat matte, zero gradients) */
+.seat-ai-config {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--border-subtle);
+}
+
+.seat-ai-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.seat-ai-select {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 24px;
+  padding: 0 5px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: #FFFFFF;
+  color: var(--text-main);
+  font-size: 11px;
+  font-weight: 600;
+  outline: none;
+  cursor: pointer;
+}
+
+.seat-ai-select:hover:not(:disabled) {
+  border-color: var(--accent-wine);
+}
+
+.seat-ai-select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.dock-autopilot-config {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.dac-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-sub);
+  white-space: nowrap;
+}
+
 @keyframes spin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }

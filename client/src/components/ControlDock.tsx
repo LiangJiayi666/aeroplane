@@ -18,6 +18,7 @@ import {
 import { COLOR_METAS } from "@shared/board";
 import type {
   ActiveTornado,
+  AiStyle,
   ColorIdx,
   LegalMoveOption,
   Piece,
@@ -56,6 +57,7 @@ interface ControlDockProps {
   onSelectStackNode: (nodeId: string) => void;
   onClearStackSelection: () => void;
   onToggleAutoPlay: (autoPlay: boolean) => void;
+  onSetSeatAiConfig: (colorIdx: ColorIdx, config: { aiStrength?: number; aiStyle?: AiStyle }) => void;
 }
 
 const PIP_MAP: Record<number, Array<[number, number]>> = {
@@ -171,7 +173,8 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   onHoverMove,
   onSelectStackNode,
   onClearStackSelection,
-  onToggleAutoPlay
+  onToggleAutoPlay,
+  onSetSeatAiConfig
 }) => {
   const themeColorIdx: ColorIdx =
     mySeatColor !== null ? mySeatColor : activeColorIdx !== null ? activeColorIdx : 0;
@@ -196,6 +199,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
     isMyTurnToMove && selectedNodeMoves.length > 1 && (stackMoveOption || splitMoveOption);
 
   // Status banner text
+  const mySeatObj = mySeatColor !== null ? seats[mySeatColor] : null;
   const myRankIdx =
     phase === "playing" && mySeatColor !== null ? rankings.indexOf(mySeatColor) : -1;
   const isMySeatFinished = myRankIdx >= 0;
@@ -430,6 +434,47 @@ export const ControlDock: React.FC<ControlDockProps> = ({
           })}
         </div>
       </div>
+
+      {/* Per-player own autopilot AI tuning strip */}
+      {phase === "playing" && mySeatObj && !isMySeatFinished && (
+        <div className="dock-autopilot-config" aria-label="我的托管 AI 设置">
+          <span className="dac-label">
+            <Bot size={12} />
+            托管 AI
+          </span>
+          <select
+            className="seat-ai-select"
+            value={mySeatObj.aiStrength ?? 100}
+            disabled={!connected}
+            onChange={(e) =>
+              onSetSeatAiConfig(mySeatObj.colorIdx, {
+                aiStrength: Number(e.target.value)
+              })
+            }
+            aria-label="我的托管 AI 强度"
+          >
+            <option value={100}>大师 100%</option>
+            <option value={75}>大师 75%</option>
+            <option value={50}>大师 50%</option>
+            <option value={25}>大师 25%</option>
+          </select>
+          <select
+            className="seat-ai-select"
+            value={mySeatObj.aiStyle ?? "balanced"}
+            disabled={!connected}
+            onChange={(e) =>
+              onSetSeatAiConfig(mySeatObj.colorIdx, {
+                aiStyle: e.target.value as AiStyle
+              })
+            }
+            aria-label="我的托管 AI 风格"
+          >
+            <option value="balanced">均衡</option>
+            <option value="aggressive">进攻</option>
+            <option value="defensive">稳健</option>
+          </select>
+        </div>
+      )}
 
       {/* Compact 1-row scoreboard (replaces hidden SeatBar during live play) */}
       {phase === "playing" && (

@@ -16,13 +16,12 @@ import type {
   RulesConfig
 } from "../shared/types.js";
 import {
-  chooseLegacyAiMove,
-  chooseSmartAiMove,
+  chooseMasterAiMove,
   type AiMoveContext
 } from "./aiEngine.js";
 import { resolveTornadoTrigger, type RngFn } from "./tornadoEngine.js";
 
-export { chooseLegacyAiMove, chooseSmartAiMove, type AiMoveContext };
+export { chooseMasterAiMove, type AiMoveContext };
 
 export function clonePieces(pieces: Piece[]): Piece[] {
   return pieces.map((p) => ({ ...p }));
@@ -912,8 +911,5 @@ export function chooseAiMove(
   tornados: ActiveTornado[] = [],
   context: AiMoveContext = {}
 ): LegalMoveOption {
-  if (rules.aiLevel === "casual") {
-    return chooseLegacyAiMove(moves, pieces, rules, colorIdx);
-  }
-  return chooseSmartAiMove(moves, pieces, rules, colorIdx, tornados, context);
+  return chooseMasterAiMove(moves, pieces, rules, colorIdx, tornados, context);
 }

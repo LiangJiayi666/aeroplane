@@ -11,7 +11,7 @@ import {
   ShieldAlert
 } from "lucide-react";
 import { COLOR_METAS } from "@shared/board";
-import type { ColorIdx, Piece, SeatMode, SeatState, TablePhase } from "@shared/types";
+import type { AiStyle, ColorIdx, Piece, SeatMode, SeatState, TablePhase } from "@shared/types";
 
 interface SeatBarProps {
   phase: TablePhase;
@@ -27,6 +27,7 @@ interface SeatBarProps {
   onSetSeatMode: (colorIdx: ColorIdx, mode: SeatMode) => void;
   onTakeoverSeat: (colorIdx: ColorIdx) => void;
   onSetAutoPlay: (colorIdx: ColorIdx, autoPlay: boolean) => void;
+  onSetSeatAiConfig: (colorIdx: ColorIdx, config: { aiStrength?: number; aiStyle?: AiStyle }) => void;
   onSetReady: (ready: boolean) => void;
   onStartGame: () => void;
 }
@@ -51,6 +52,7 @@ export const SeatBar: React.FC<SeatBarProps> = ({
   onSetSeatMode,
   onTakeoverSeat,
   onSetAutoPlay,
+  onSetSeatAiConfig,
   onSetReady,
   onStartGame
 }) => {
@@ -189,18 +191,56 @@ export const SeatBar: React.FC<SeatBarProps> = ({
                 )}
 
                 {seat.mode === "ai" && (
-                  <div className="seat-status-row">
-                    <span className="seat-subtext ai-label">
-                      <Bot size={13} />
-                      智能电脑 · 自动准备
-                    </span>
-                    {isSetup && (
-                      <span className="ready-pill is-ready">
-                        <Check size={11} />
-                        就绪
+                  <>
+                    <div className="seat-status-row">
+                      <span className="seat-subtext ai-label">
+                        <Bot size={13} />
+                        大师 AI · 自动准备
                       </span>
+                      {isSetup && (
+                        <span className="ready-pill is-ready">
+                          <Check size={11} />
+                          就绪
+                        </span>
+                      )}
+                    </div>
+                    {isSetup && (
+                      <div className="seat-ai-config">
+                        <span className="seat-ai-label">强度</span>
+                        <select
+                          className="seat-ai-select"
+                          value={seat.aiStrength ?? 100}
+                          disabled={!connected}
+                          onChange={(e) =>
+                            onSetSeatAiConfig(seat.colorIdx, {
+                              aiStrength: Number(e.target.value)
+                            })
+                          }
+                          aria-label={`${meta.name} AI 强度`}
+                        >
+                          <option value={100}>100% 满血</option>
+                          <option value={75}>75% 高手</option>
+                          <option value={50}>50% 普通</option>
+                          <option value={25}>25% 放松</option>
+                        </select>
+                        <select
+                          className="seat-ai-select"
+                          value={seat.aiStyle ?? "balanced"}
+                          disabled={!connected}
+                          onChange={(e) =>
+                            onSetSeatAiConfig(seat.colorIdx, {
+                              aiStyle: e.target.value as AiStyle
+                            })
+                          }
+                          aria-label={`${meta.name} AI 风格`}
+                        >
+                          <option value="balanced">均衡</option>
+                          <option value="aggressive">进攻</option>
+                          <option value="defensive">稳健</option>
+                        </select>
+                      </div>
                     )}
-                  </div>
+                  </>
                 )}
 
                 {seat.mode === "human" && seat.ownerToken === null && (
@@ -221,6 +261,7 @@ export const SeatBar: React.FC<SeatBarProps> = ({
                 )}
 
                 {seat.mode === "human" && seat.ownerToken !== null && (
+                  <>
                   <div className="seat-status-row">
                     <div className="seat-owner-info">
                       {isOffline ? (
@@ -312,6 +353,46 @@ export const SeatBar: React.FC<SeatBarProps> = ({
                       )}
                     </div>
                   </div>
+                  {isSetup && isMine && (
+                    <div className="seat-ai-config">
+                      <span className="seat-ai-label">
+                        <Bot size={11} />
+                        托管 AI
+                      </span>
+                      <select
+                        className="seat-ai-select"
+                        value={seat.aiStrength ?? 100}
+                        disabled={!connected}
+                        onChange={(e) =>
+                          onSetSeatAiConfig(seat.colorIdx, {
+                            aiStrength: Number(e.target.value)
+                          })
+                        }
+                        aria-label={`${meta.name} 托管 AI 强度`}
+                      >
+                        <option value={100}>100% 满血</option>
+                        <option value={75}>75% 高手</option>
+                        <option value={50}>50% 普通</option>
+                        <option value={25}>25% 放松</option>
+                      </select>
+                      <select
+                        className="seat-ai-select"
+                        value={seat.aiStyle ?? "balanced"}
+                        disabled={!connected}
+                        onChange={(e) =>
+                          onSetSeatAiConfig(seat.colorIdx, {
+                            aiStyle: e.target.value as AiStyle
+                          })
+                        }
+                        aria-label={`${meta.name} 托管 AI 风格`}
+                      >
+                        <option value="balanced">均衡</option>
+                        <option value="aggressive">进攻</option>
+                        <option value="defensive">稳健</option>
+                      </select>
+                    </div>
+                  )}
+                  </>
                 )}
               </div>
             </div>

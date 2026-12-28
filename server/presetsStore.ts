@@ -42,8 +42,6 @@ export const BUILT_IN_PRESETS: readonly RulesPreset[] = [
       piecesToWin: 4,
       winEndMode: "first_winner",
       animationSpeed: "normal",
-      aiLevel: "master",
-      aiStyle: "balanced",
       tornado: {
         enabled: false,
         spawnMode: "random_range",
@@ -92,8 +90,6 @@ export const BUILT_IN_PRESETS: readonly RulesPreset[] = [
       piecesToWin: 4,
       winEndMode: "first_winner",
       animationSpeed: "normal",
-      aiLevel: "master",
-      aiStyle: "balanced",
       tornado: {
         enabled: false,
         spawnMode: "fixed_rounds",
@@ -142,8 +138,6 @@ export const BUILT_IN_PRESETS: readonly RulesPreset[] = [
       piecesToWin: 2,
       winEndMode: "first_winner",
       animationSpeed: "fast",
-      aiLevel: "master",
-      aiStyle: "balanced",
       tornado: {
         enabled: true,
         spawnMode: "fixed_rounds",
@@ -339,18 +333,6 @@ export function sanitizeRules(patch: Partial<RulesConfig>, base?: RulesConfig): 
       patch.animationSpeed === "normal" || patch.animationSpeed === "fast"
         ? patch.animationSpeed
         : src.animationSpeed,
-    aiLevel:
-      patch.aiLevel === "casual" ||
-      patch.aiLevel === "smart" ||
-      patch.aiLevel === "master"
-        ? patch.aiLevel
-        : src.aiLevel,
-    aiStyle:
-      patch.aiStyle === "balanced" ||
-      patch.aiStyle === "aggressive" ||
-      patch.aiStyle === "defensive"
-        ? patch.aiStyle
-        : src.aiStyle,
     tornado
   };
 }

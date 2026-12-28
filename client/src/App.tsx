@@ -665,6 +665,7 @@ export default function App() {
             onSetSeatMode={actions.setSeatMode}
             onTakeoverSeat={actions.takeoverSeat}
             onSetAutoPlay={(colorIdx, autoPlay) => actions.setAutoPlay(autoPlay, colorIdx)}
+            onSetSeatAiConfig={actions.setSeatAiConfig}
             onSetReady={actions.setReady}
             onStartGame={actions.startGame}
           />
@@ -792,6 +793,7 @@ export default function App() {
               }
               onClearStackSelection={() => setSelectedStackNodeId(null)}
               onToggleAutoPlay={(next) => actions.setAutoPlay(next, mySeatColor ?? undefined)}
+              onSetSeatAiConfig={actions.setSeatAiConfig}
             />
 
             <EventLog logs={state.logs} />

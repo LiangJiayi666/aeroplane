@@ -14,12 +14,9 @@ import {
   Zap,
   Dices,
   Trophy,
-  Settings2,
-  Bot
+  Settings2
 } from "lucide-react";
 import type {
-  AiLevel,
-  AiStyle,
   AnimationSpeed,
   OvershootRule,
   RulesConfig,
@@ -161,20 +158,6 @@ export const RulesDrawer: React.FC<RulesDrawerProps> = ({
     target.every((v) => rules.takeoffRolls.includes(v));
 
   const t = rules.tornado;
-  const aiLevel: AiLevel = rules.aiLevel ?? "master";
-  const aiStyle: AiStyle = rules.aiStyle ?? "balanced";
-
-  const aiLevelHints: Record<AiLevel, string> = {
-    casual: "基础启发式：优先起飞、跳跃与撞子，适合轻松陪练",
-    smart: "战术自适应：随规则评估起飞珍贵度、躲避叠子送死、计算龙卷风期望",
-    master: "全局威胁图：推演跳飞与空袭威胁、路障防守、连6风险及终点策略"
-  };
-
-  const aiStyleHints: Record<AiStyle, string> = {
-    balanced: "攻防平衡：随规则与局势动态权衡推进、叠子与避险",
-    aggressive: "积极进攻：偏好追击击落与抢攻起飞，提高风险承受度",
-    defensive: "稳健防守：优先避开威胁格、构筑路障与安全冲线"
-  };
 
   if (!open) return null;
 
@@ -930,68 +913,6 @@ export const RulesDrawer: React.FC<RulesDrawerProps> = ({
                   </div>
                 </div>
               )}
-            </div>
-          </div>
-
-          {/* 7. Computer AI Strategy */}
-          <div className="rule-group">
-            <div className="rule-group-head">
-              <span className="rule-group-title">
-                <Bot size={14} />
-                7. 电脑 AI 策略
-              </span>
-            </div>
-
-            <div className="rule-sub-field">
-              <label>AI 强度</label>
-              <div className="segmented-row">
-                {(
-                  [
-                    { v: "casual", l: "休闲" },
-                    { v: "smart", l: "进阶" },
-                    { v: "master", l: "大师" }
-                  ] as Array<{ v: AiLevel; l: string }>
-                ).map((opt) => (
-                  <button
-                    key={opt.v}
-                    type="button"
-                    disabled={isReadOnly}
-                    className={`seg-btn ${aiLevel === opt.v ? "active" : ""}`}
-                    onClick={() =>
-                      patchRules({ aiLevel: opt.v }, `AI 强度 → ${opt.l}`)
-                    }
-                  >
-                    {opt.l}
-                  </button>
-                ))}
-              </div>
-              <small className="rule-hint-note">{aiLevelHints[aiLevel]}</small>
-            </div>
-
-            <div className="rule-sub-field">
-              <label>AI 风格</label>
-              <div className="segmented-row">
-                {(
-                  [
-                    { v: "balanced", l: "均衡" },
-                    { v: "aggressive", l: "进攻" },
-                    { v: "defensive", l: "稳健" }
-                  ] as Array<{ v: AiStyle; l: string }>
-                ).map((opt) => (
-                  <button
-                    key={opt.v}
-                    type="button"
-                    disabled={isReadOnly}
-                    className={`seg-btn ${aiStyle === opt.v ? "active" : ""}`}
-                    onClick={() =>
-                      patchRules({ aiStyle: opt.v }, `AI 风格 → ${opt.l}`)
-                    }
-                  >
-                    {opt.l}
-                  </button>
-                ))}
-              </div>
-              <small className="rule-hint-note">{aiStyleHints[aiStyle]}</small>
             </div>
           </div>
 

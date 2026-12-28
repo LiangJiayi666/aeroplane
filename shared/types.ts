@@ -20,8 +20,6 @@ export type WinEndMode = "first_winner" | "play_until_last";
 
 export type AnimationSpeed = "normal" | "fast";
 
-export type AiLevel = "casual" | "smart" | "master";
-
 export type AiStyle = "balanced" | "aggressive" | "defensive";
 
 export type TornadoSpawnMode = "fixed_rounds" | "random_range" | "probability";
@@ -77,8 +75,6 @@ export interface RulesConfig {
   piecesToWin: number; // 2, 3, or 4
   winEndMode: WinEndMode;
   animationSpeed: AnimationSpeed;
-  aiLevel: AiLevel;
-  aiStyle: AiStyle;
   tornado: TornadoConfig;
 }
 
@@ -120,6 +116,8 @@ export interface SeatState {
   connected: boolean;
   ready: boolean;
   autoPlay?: boolean;
+  aiStrength?: number;
+  aiStyle?: AiStyle;
 }
 
 export type MoveKind = "takeoff" | "move" | "move_stack" | "split_stack";

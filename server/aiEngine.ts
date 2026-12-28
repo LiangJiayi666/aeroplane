@@ -22,6 +22,9 @@ export interface AiMoveContext {
   lastMovedPieceId?: string | null;
   activeColors?: ColorIdx[];
   rankings?: ColorIdx[];
+  aiStrength?: number; // 25..100, default 100 (full Master engine)
+  aiStyle?: AiStyle;   // default "balanced"
+  rng?: () => number;
 }
 
 interface StyleWeights {
@@ -59,48 +62,6 @@ const STYLE_WEIGHTS: Record<AiStyle, StyleWeights> = {
     wLead: 0.95
   }
 };
-
-/**
- * Legacy heuristic AI (kept for `"casual"` level and A/B self-play benchmarking).
- */
-export function chooseLegacyAiMove(
-  moves: LegalMoveOption[],
-  pieces: Piece[],
-  rules: RulesConfig,
-  _colorIdx: ColorIdx
-): LegalMoveOption {
-  let best = moves[0];
-  let bestScore = -Infinity;
-
-  for (const m of moves) {
-    let score = 0;
-    const rep = pieces.find((p) => p.id === m.pieceIds[0]);
-
-    if (m.willGoal) score += 100;
-    if (m.willFly) score += 60;
-    if (m.willCapture) score += 45;
-    if (m.willJump) score += 35;
-    if (m.kind === "takeoff") score += 30;
-    if (rep && rep.state === "launch") score += 25;
-    if (m.kind === "move_stack" && (m.willGoal || m.willFly || m.willJump || m.willCapture)) {
-      score += 18;
-    }
-    if (m.willBounce) score -= 10;
-    if (m.willHitTornado) {
-      score -= rules.tornado.effect === "back_to_hangar" ? 40 : 15;
-    }
-    if (rep && rep.relStep > 0) {
-      score += rep.relStep * 0.2;
-    }
-
-    if (score > bestScore) {
-      bestScore = score;
-      best = m;
-    }
-  }
-
-  return best;
-}
 
 function getHangarCost(rules: RulesConfig): number {
   const takeoffCount = Math.max(1, rules.takeoffRolls.length);
@@ -680,12 +641,17 @@ function getActiveOpponents(
 }
 
 /**
- * Rule-adaptive tactical & master AI engine (zero LLM, < 1ms/move).
- * - `"smart"`: exact simulation, real combat outcome (no suicide!), dynamic takeoff, basic 1..6 threat, tornado EV.
- * - `"master"`: full jump/fly/air-capture/roadblock threat map, blockade & stack/split tactics,
- *   exact_only dead-zone avoidance, piecesToWin focus, drift & 3-sixes penalty protection.
+ * Unified rule-adaptive Master AI engine (zero LLM, < 1ms/move).
+ * All full tactical modules are always enabled:
+ * - Exact simulation & real combat outcome (never rewards suicide/repelled)
+ * - Dynamic takeoff scarcity valuation (`6 / |takeoffRolls|`)
+ * - Full 1-ply opponent threat map (incl. jump/fly/air-capture/roadblock)
+ * - Stack/roadblock/split tactics, `exact_only` dead-zone spreading, `piecesToWin` focus
+ * - Exact tornado EV + drift caution, 3-sixes penalty protection
+ * Lower `aiStrength` (25..100) adds calibrated score jitter while keeping
+ * hard guardrails against voluntary suicidal crashes and missing immediate wins.
  */
-export function chooseSmartAiMove(
+export function chooseMasterAiMove(
   moves: LegalMoveOption[],
   pieces: Piece[],
   rules: RulesConfig,
@@ -695,8 +661,11 @@ export function chooseSmartAiMove(
 ): LegalMoveOption {
   if (moves.length <= 1) return moves[0];
 
-  const isMaster = rules.aiLevel !== "smart";
-  const weights = STYLE_WEIGHTS[rules.aiStyle] ?? STYLE_WEIGHTS.balanced;
+  const isMaster = true;
+  const style: AiStyle = context.aiStyle ?? "balanced";
+  const strength = Math.max(25, Math.min(100, Math.round(context.aiStrength ?? 100)));
+  const rng = context.rng ?? Math.random;
+  const weights = STYLE_WEIGHTS[style] ?? STYLE_WEIGHTS.balanced;
   const dice = context.dice ?? inferDiceFromMoves(moves, pieces, rules);
   const consecutiveSixes = context.consecutiveSixes ?? 0;
   const activeOpponents = getActiveOpponents(pieces, colorIdx, context);
@@ -760,11 +729,16 @@ export function chooseSmartAiMove(
     tornado: { ...rules.tornado, enabled: false }
   };
 
-  let best = moves[0];
-  let bestScore = -Infinity;
+  const evaluated: Array<{
+    move: LegalMoveOption;
+    score: number;
+    immediateWin: boolean;
+    isRepelledSuicide: boolean;
+  }> = [];
 
   for (const move of moves) {
     let score = 0;
+    let immediateWin = false;
     const rep = myPrePieces.find((p) => p.id === move.pieceIds[0]);
     if (!rep) continue;
 
@@ -865,6 +839,7 @@ export function chooseSmartAiMove(
       score += goalsGained * 75 * weights.wSafeHome;
       if (newGoals >= rules.piecesToWin) {
         score += 500; // Immediate victory!
+        immediateWin = true;
       }
     }
 
@@ -1053,11 +1028,41 @@ export function chooseSmartAiMove(
     // 13. Deterministic tiny tiebreaker (prefer further piece slightly)
     score += rep.relStep * 0.01;
 
-    if (score > bestScore) {
-      bestScore = score;
-      best = move;
-    }
+    evaluated.push({
+      move,
+      score,
+      immediateWin,
+      isRepelledSuicide: wasRepelled
+    });
   }
 
-  return best;
+  if (evaluated.length === 0) return moves[0];
+
+  // Hard guardrail 1: always take an immediate winning move
+  const winners = evaluated.filter((e) => e.immediateWin);
+  if (winners.length > 0) {
+    winners.sort((a, b) => b.score - a.score);
+    return winners[0].move;
+  }
+
+  // Hard guardrail 2: even at lower strength, refuse voluntary repelled suicide if a safe move exists
+  const nonSuicidal = evaluated.filter((e) => !e.isRepelledSuicide);
+  const pool = nonSuicidal.length > 0 ? nonSuicidal : evaluated;
+
+  if (strength >= 100) {
+    pool.sort((a, b) => b.score - a.score);
+    return pool[0].move;
+  }
+
+  const noiseAmp = ((100 - strength) / 100) * 65;
+  let picked = pool[0].move;
+  let bestNoisyScore = -Infinity;
+  for (const entry of pool) {
+    const noisyScore = entry.score + (rng() * 2 - 1) * noiseAmp;
+    if (noisyScore > bestNoisyScore) {
+      bestNoisyScore = noisyScore;
+      picked = entry.move;
+    }
+  }
+  return picked;
 }
