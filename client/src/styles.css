@@ -1599,6 +1599,7 @@ button:disabled {
 .mtag-takeoff { background: var(--accent-periwinkle-soft); color: var(--accent-periwinkle-dark); }
 .mtag-stack { background: var(--accent-mauve-soft); color: var(--accent-mauve-dark); }
 .mtag-split { background: var(--accent-mauve-soft); color: var(--accent-mauve-dark); border-color: var(--accent-mauve); }
+.mtag-form-stack { background: var(--accent-mauve); color: #FFFFFF; border-color: var(--accent-mauve-dark); }
 .mtag-jump { background: var(--accent-brass-soft); color: var(--accent-brass-dark); }
 .mtag-fly { background: var(--accent-periwinkle-soft); color: var(--accent-periwinkle-dark); }
 .mtag-cap { background: var(--accent-wine-soft); color: var(--accent-wine); }

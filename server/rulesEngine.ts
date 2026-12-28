@@ -870,6 +870,34 @@ export function computeLegalMoves(
     const previewPath = buildPreviewFromEvents(fromNodeId, sim.events);
     const toNodeId = previewPath[previewPath.length - 1] ?? fromNodeId;
 
+    let willStack = false;
+    let stackResultSize: number | undefined;
+    if (
+      rules.stackEnabled &&
+      !willHitTornado &&
+      spec.kind !== "takeoff" &&
+      toNodeId !== fromNodeId
+    ) {
+      const movingIdSet = new Set(spec.pieceIds);
+      const survivingMoved = sim.pieces.filter(
+        (p) => movingIdSet.has(p.id) && p.state === "track"
+      );
+      if (survivingMoved.length > 0) {
+        const destRing = relStepToRingIndex(colorIdx, survivingMoved[0].relStep);
+        const otherFriendly = sim.pieces.filter(
+          (p) =>
+            !movingIdSet.has(p.id) &&
+            p.colorIdx === colorIdx &&
+            p.state === "track" &&
+            relStepToRingIndex(p.colorIdx, p.relStep) === destRing
+        );
+        if (otherFriendly.length > 0) {
+          willStack = true;
+          stackResultSize = survivingMoved.length + otherFriendly.length;
+        }
+      }
+    }
+
     const tags: string[] = [];
     if (spec.kind === "takeoff") tags.push(`#${rep.pieceIndex + 1} · 起飞`);
     else if (spec.kind === "move_stack") tags.push(`叠机×${spec.pieceIds.length}`);
@@ -882,6 +910,7 @@ export function computeLegalMoves(
     if (sim.captured) tags.push("撞子");
     if (sim.bounced) tags.push("反弹");
     if (willHitTornado) tags.push("龙卷风");
+    if (willStack) tags.push(`成叠×${stackResultSize ?? 2}`);
 
     options.push({
       moveId: `${spec.kind}_${spec.pieceIds.join("_")}_${idx}`,
@@ -896,6 +925,8 @@ export function computeLegalMoves(
       willGoal: sim.reachedGoal,
       willHitTornado,
       willBounce: sim.bounced,
+      willStack,
+      ...(stackResultSize !== undefined ? { stackResultSize } : {}),
       label: tags.join(" · ")
     });
   }

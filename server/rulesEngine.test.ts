@@ -1595,3 +1595,95 @@ test("presetsStore & gameTable: preserves AI seats and AI strength/style across 
     assert.equal(st.seats[3].aiStyle, "balanced");
   }
 });
+
+test("computeLegalMoves: sets willStack and stackResultSize when forming a new stack", () => {
+  const stackRules = baseRules({ stackEnabled: true, stackMovePolicy: "both", stackRoadblock: true, enableJump: true, enableFlight: false });
+
+  // 1) Direct walk & jump landing on friendly piece on outer ring
+  {
+    const pieces = [
+      makePiece(0, 0, "track", 5),
+      makePiece(0, 1, "track", 7),
+      makePiece(0, 2, "track", 4) // rolling 2 -> 6 -> jumps to 10
+    ];
+    const moves = computeLegalMoves(pieces, 0, 2, stackRules, []);
+    const direct = moves.find((m) => m.pieceIds[0] === "red_0");
+    assert.ok(direct);
+    assert.equal(direct.willStack, true);
+    assert.equal(direct.stackResultSize, 2);
+    assert.ok(direct.label.includes("成叠×2"));
+
+    // Jump onto a friendly piece at step 10
+    const piecesJump = [
+      makePiece(0, 0, "track", 4), // roll 2 -> 6 (own color?) Wait: relStep 6 % 4 === 2 (own color jump -> 10!)
+      makePiece(0, 1, "track", 10)
+    ];
+    const jumpMoves = computeLegalMoves(piecesJump, 0, 2, stackRules, []);
+    const jumpMerge = jumpMoves.find((m) => m.pieceIds[0] === "red_0");
+    assert.ok(jumpMerge);
+    assert.equal(jumpMerge.willJump, true);
+    assert.equal(jumpMerge.willStack, true);
+    assert.equal(jumpMerge.stackResultSize, 2);
+  }
+
+  // 2) Existing 2-stack moving onto empty tile => willStack: false
+  {
+    const pieces = [makePiece(0, 0, "track", 5), makePiece(0, 1, "track", 5)];
+    const moves = computeLegalMoves(pieces, 0, 3, stackRules, []);
+    const whole = moves.find((m) => m.kind === "move_stack");
+    const split = moves.find((m) => m.kind === "split_stack");
+    assert.ok(whole && split);
+    assert.equal(whole.willStack, false);
+    assert.equal(split.willStack, false);
+  }
+
+  // 3) Existing 2-stack merging onto a 3rd friendly piece => willStack: true, size 3
+  {
+    const pieces = [
+      makePiece(0, 0, "track", 5),
+      makePiece(0, 1, "track", 5),
+      makePiece(0, 2, "track", 8)
+    ];
+    const moves = computeLegalMoves(pieces, 0, 3, stackRules, []);
+    const whole = moves.find((m) => m.kind === "move_stack");
+    const split = moves.find((m) => m.kind === "split_stack");
+    assert.ok(whole && split);
+    assert.equal(whole.willStack, true);
+    assert.equal(whole.stackResultSize, 3);
+    assert.equal(split.willStack, true);
+    assert.equal(split.stackResultSize, 2);
+  }
+
+  // 4) stackEnabled: false => willStack: false
+  {
+    const noStack = baseRules({ stackEnabled: false, enableJump: false, enableFlight: false });
+    const pieces = [makePiece(0, 0, "track", 5), makePiece(0, 1, "track", 7)];
+    const moves = computeLegalMoves(pieces, 0, 2, noStack, []);
+    assert.equal(moves.find((m) => m.pieceIds[0] === "red_0")?.willStack, false);
+  }
+
+  // 5) Friendly piece inside home runway => willStack: false
+  {
+    const pieces = [makePiece(0, 0, "home", 51), makePiece(0, 1, "home", 53)];
+    const moves = computeLegalMoves(pieces, 0, 2, stackRules, []);
+    assert.equal(moves.find((m) => m.pieceIds[0] === "red_0")?.willStack, false);
+  }
+
+  // 6) Splitting a 2-stack and bouncing off roadblock back to starting tile => willStack: false
+  {
+    const wallRing = relStepToRingIndex(0, 5);
+    const blueRel = ringIndexToRelStep(2, wallRing)!;
+    const pieces = [
+      makePiece(0, 0, "track", 3),
+      makePiece(0, 1, "track", 3),
+      makePiece(2, 0, "track", blueRel),
+      makePiece(2, 1, "track", blueRel)
+    ];
+    const moves = computeLegalMoves(pieces, 0, 4, stackRules, []);
+    const split = moves.find((m) => m.kind === "split_stack");
+    assert.ok(split);
+    assert.equal(split.willBounce, true);
+    assert.equal(split.toNodeId, split.fromNodeId);
+    assert.equal(split.willStack, false);
+  }
+});

@@ -614,6 +614,15 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                         <RotateCcw size={10} />弹
                       </em>
                     )}
+                    {mv.willStack && (
+                      <em
+                        className="mtag mtag-form-stack"
+                        title={`落点将与友机合并，形成 ${mv.stackResultSize ?? 2} 架新叠子`}
+                      >
+                        <Layers size={10} />
+                        成叠×{mv.stackResultSize ?? 2}
+                      </em>
+                    )}
                     {mv.willGoal && (
                       <em className="mtag mtag-goal">
                         <Trophy size={10} />终

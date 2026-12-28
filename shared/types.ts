@@ -135,6 +135,8 @@ export interface LegalMoveOption {
   willGoal: boolean;
   willHitTornado: boolean;
   willBounce: boolean;
+  willStack: boolean;
+  stackResultSize?: number;
   label: string;
 }
 
