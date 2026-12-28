@@ -1,5 +1,5 @@
 import { randomInt } from "node:crypto";
-import { COLOR_METAS, getPieceNodeId } from "../shared/board.js";
+import { COLOR_METAS, formatNodeLabel, getPieceNodeId } from "../shared/board.js";
 import type {
   ActiveTornado,
   AnimationEvent,
@@ -8,6 +8,11 @@ import type {
   GameEventsPayload,
   LegalMoveOption,
   LogEntry,
+  MatchHistoryRecord,
+  MatchHistorySummary,
+  MatchSeatSummary,
+  NotationAction,
+  NotationEntry,
   Piece,
   RestartRequest,
   RulesChangedNotice,
@@ -19,6 +24,11 @@ import type {
   TableState,
   TurnSubPhase
 } from "../shared/types.js";
+import {
+  loadMatchHistory,
+  saveMatchHistory,
+  toHistorySummary
+} from "./historyStore.js";
 import {
   cloneRules,
   deleteCustomPreset,
@@ -116,6 +126,7 @@ export function rollCryptoDice(): number {
 export class GameTable {
   private readonly broadcaster: TableBroadcaster;
   private readonly persistRules: boolean;
+  private readonly persistHistory: boolean;
   private readonly rollDice: () => number;
   private readonly sessions = new Map<string, SessionInfo>();
   private readonly tokenSockets = new Map<string, Set<string>>();
@@ -140,6 +151,11 @@ export class GameTable {
   private winnerColor: ColorIdx | null = null;
   private rankings: ColorIdx[] = [];
   private logs: LogEntry[] = [];
+  private gameStartedAt: number | null = null;
+  private notation: NotationEntry[] = [];
+  private matchHistory: MatchHistoryRecord[] = [];
+  private currentMatchId: string | null = null;
+  private currentMatchArchived = false;
   private restartRequest: RestartRequest | null = null;
   private lastMovedPieceIdByColor = new Map<ColorIdx, string>();
 
@@ -155,11 +171,15 @@ export class GameTable {
 
   constructor(
     broadcaster: TableBroadcaster,
-    options?: { persistRules?: boolean; rollDice?: () => number }
+    options?: { persistRules?: boolean; persistHistory?: boolean; rollDice?: () => number }
   ) {
     this.broadcaster = broadcaster;
     this.persistRules = options?.persistRules ?? true;
+    this.persistHistory = options?.persistHistory ?? this.persistRules;
     this.rollDice = options?.rollDice ?? rollCryptoDice;
+    if (this.persistHistory) {
+      this.matchHistory = loadMatchHistory();
+    }
     this.seats = ([0, 1, 2, 3] as ColorIdx[]).map((colorIdx) => ({
       colorIdx,
       mode: colorIdx === 0 || colorIdx === 2 ? "human" : "empty",
@@ -215,6 +235,88 @@ export class GameTable {
     return this.sessions.get(socketId) ?? null;
   }
 
+  private buildCurrentMatchRecord(endReason: "completed" | "restarted"): MatchHistoryRecord {
+    const seats: MatchSeatSummary[] = this.seats
+      .filter((s) => s.mode !== "empty")
+      .map((s) => ({
+        colorIdx: s.colorIdx,
+        mode: s.mode,
+        ownerName: s.mode === "ai" ? "电脑 AI" : s.ownerName || "玩家"
+      }));
+    return {
+      matchId:
+        this.currentMatchId ??
+        `match_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      startedAt: this.gameStartedAt ?? Date.now(),
+      endedAt: Date.now(),
+      endReason,
+      totalRounds: this.roundNumber,
+      totalSteps: this.notation.length,
+      winnerColor: this.winnerColor,
+      rankings: [...this.rankings],
+      seats,
+      rules: cloneRules(this.rules),
+      notation: this.notation.map((n) => ({ ...n, tags: [...n.tags] }))
+    };
+  }
+
+  private archiveCurrentMatch(endReason: "completed" | "restarted"): void {
+    if (this.currentMatchArchived || this.notation.length === 0 || this.gameStartedAt === null) {
+      return;
+    }
+    const record = this.buildCurrentMatchRecord(endReason);
+    this.matchHistory.unshift(record);
+    if (this.matchHistory.length > 200) {
+      this.matchHistory.splice(200);
+    }
+    this.currentMatchArchived = true;
+    if (this.persistHistory) {
+      try {
+        saveMatchHistory(this.matchHistory);
+      } catch {
+        // Never break gameplay on disk write error
+      }
+    }
+  }
+
+  public getMatchHistorySummaries(): MatchHistorySummary[] {
+    return this.matchHistory.map(toHistorySummary);
+  }
+
+  public getMatchHistoryRecord(matchId: string): MatchHistoryRecord | null {
+    const found = this.matchHistory.find((r) => r.matchId === matchId);
+    if (!found) return null;
+    return {
+      ...found,
+      rankings: [...found.rankings],
+      seats: found.seats.map((s) => ({ ...s })),
+      rules: cloneRules(found.rules),
+      notation: found.notation.map((n) => ({ ...n, tags: [...n.tags] }))
+    };
+  }
+
+  public getAllMatchHistoryRecords(includeCurrentActive = false): MatchHistoryRecord[] {
+    const out: MatchHistoryRecord[] = [];
+    if (
+      includeCurrentActive &&
+      !this.currentMatchArchived &&
+      this.notation.length > 0 &&
+      this.gameStartedAt !== null
+    ) {
+      out.push(this.buildCurrentMatchRecord("restarted"));
+    }
+    for (const r of this.matchHistory) {
+      out.push({
+        ...r,
+        rankings: [...r.rankings],
+        seats: r.seats.map((s) => ({ ...s })),
+        rules: cloneRules(r.rules),
+        notation: r.notation.map((n) => ({ ...n, tags: [...n.tags] }))
+      });
+    }
+    return out;
+  }
+
   private addLog(
     text: string,
     colorIdx?: ColorIdx,
@@ -229,6 +331,50 @@ export class GameTable {
     });
     if (this.logs.length > 80) {
       this.logs.splice(0, this.logs.length - 80);
+    }
+  }
+
+  private getActorLabel(colorIdx: ColorIdx): string {
+    const seat = this.seats[colorIdx];
+    if (!seat) return "玩家";
+    if (seat.mode === "ai") return "电脑 AI";
+    const name = seat.ownerName || "玩家";
+    return seat.autoPlay ? `${name} (托管)` : name;
+  }
+
+  private formatPieceLabel(pieceIds: string[], kind: NotationAction): string {
+    if (pieceIds.length === 0) return "-";
+    const nums = pieceIds.map((id) => {
+      const idx = Number(id.split("_")[1]);
+      return Number.isFinite(idx) ? `#${idx + 1}` : id;
+    });
+    if (kind === "move_stack" && nums.length > 1) {
+      return `${nums.join("+")} (×${nums.length})`;
+    }
+    return nums.join("+");
+  }
+
+  private recordNotation(entry: Omit<NotationEntry, "seq" | "timestamp" | "summary">): void {
+    const seq = this.notation.length + 1;
+    const colorName = COLOR_METAS[entry.colorIdx].name;
+    let body = "";
+    if (entry.action === "three_six_penalty") {
+      body = `连续 3 次 6 点触发惩罚`;
+    } else if (entry.action === "no_move") {
+      body = `无可行棋子`;
+    } else {
+      body = `${entry.pieceLabel} ${entry.fromLabel} → ${entry.toLabel}`;
+    }
+    const tagSuffix = entry.tags.length > 0 ? ` [${entry.tags.join(" / ")}]` : "";
+    const summary = `#${seq} R${entry.round} ${colorName}(${entry.actorName}) 掷${entry.dice}：${body}${tagSuffix}`;
+    this.notation.push({
+      ...entry,
+      seq,
+      timestamp: Date.now(),
+      summary
+    });
+    if (this.notation.length > 2000) {
+      this.notation.splice(0, this.notation.length - 2000);
     }
   }
 
@@ -266,6 +412,9 @@ export class GameTable {
       winnerColor: this.winnerColor,
       rankings: [...this.rankings],
       logs: [...this.logs],
+      gameStartedAt: this.gameStartedAt,
+      notation: this.notation.map((n) => ({ ...n, tags: [...n.tags] })),
+      matchHistory: this.matchHistory.map(toHistorySummary),
       restartRequest: this.restartRequest ? { ...this.restartRequest } : null,
       onlineCount: this.getOnlineCount()
     };
@@ -775,6 +924,10 @@ export class GameTable {
     this.legalMoves = [];
     this.winnerColor = null;
     this.rankings = [];
+    this.gameStartedAt = Date.now();
+    this.notation = [];
+    this.currentMatchId = `match_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    this.currentMatchArchived = false;
     this.restartRequest = null;
     this.pendingTransition = null;
     this.pendingAnimBatchId = null;
@@ -927,6 +1080,38 @@ export class GameTable {
         "info"
       );
 
+      const penaltyTags: string[] = ["三连6惩罚"];
+      let penaltyPieceLabel = "-";
+      let penaltyFromLabel = "-";
+      let penaltyToLabel = "-";
+      if (penalty === "return_all_pieces" && returnedPieces.length > 0) {
+        penaltyTags.push(`全员退回×${returnedPieces.length}`);
+        penaltyPieceLabel = this.formatPieceLabel(
+          returnedPieces.map((rp) => rp.pieceId),
+          "move_stack"
+        );
+        penaltyFromLabel = "场上";
+        penaltyToLabel = "机库";
+      } else if (penalty === "return_last_piece" && first) {
+        penaltyTags.push("退回机库");
+        penaltyPieceLabel = this.formatPieceLabel([first.pieceId], "move");
+        penaltyFromLabel = formatNodeLabel(first.fromNodeId);
+        penaltyToLabel = "机库";
+      } else {
+        penaltyTags.push("跳过回合");
+      }
+      this.recordNotation({
+        round: this.roundNumber,
+        colorIdx,
+        actorName: this.getActorLabel(colorIdx),
+        dice,
+        action: "three_six_penalty",
+        pieceLabel: penaltyPieceLabel,
+        fromLabel: penaltyFromLabel,
+        toLabel: penaltyToLabel,
+        tags: penaltyTags
+      });
+
       this.consecutiveSixes = 0;
       const transition = this.buildTurnTransition(false);
       this.beginAnimationWait(events, transition);
@@ -944,6 +1129,17 @@ export class GameTable {
     if (moves.length === 0) {
       this.addLog(`${COLOR_METAS[colorIdx].name} 当前无可行棋子`, colorIdx, "info");
       const extraTurn = dice === 6 && this.rules.extraRollOnSix;
+      this.recordNotation({
+        round: this.roundNumber,
+        colorIdx,
+        actorName: this.getActorLabel(colorIdx),
+        dice,
+        action: "no_move",
+        pieceLabel: "-",
+        fromLabel: "-",
+        toLabel: "-",
+        tags: extraTurn ? ["无可行棋", "6点再掷"] : ["无可行棋"]
+      });
       const transition = this.buildTurnTransition(extraTurn);
       this.beginAnimationWait(events, transition);
       return;
@@ -976,29 +1172,44 @@ export class GameTable {
     }
 
     const events: AnimationEvent[] = [...result.events];
+    const notationTags: string[] = [];
+    if (move.kind === "takeoff") notationTags.push("起飞");
+    else if (move.kind === "move_stack") notationTags.push("整叠走");
+    else if (move.kind === "split_stack") notationTags.push("拆机");
 
-    // Log highlights
+    // Log highlights & collect structured notation tags
     for (const ev of result.events) {
-      if (ev.type === "CAPTURE") {
+      if (ev.type === "JUMP") {
+        notationTags.push("跳跃");
+      } else if (ev.type === "FLY") {
+        notationTags.push("大飞");
+      } else if (ev.type === "BOUNCE_STEP") {
+        const tag = ev.reason === "roadblock" ? "路障反弹" : "终点回弹";
+        if (!notationTags.includes(tag)) notationTags.push(tag);
+      } else if (ev.type === "CAPTURE") {
         if (ev.isAirCapture) {
+          notationTags.push(`空袭${COLOR_METAS[ev.victimColor].shortName}×${ev.victimPieceIds.length}`);
           this.addLog(
             `${COLOR_METAS[ev.attackerColor].name} 大飞横跨，击落${COLOR_METAS[ev.victimColor].name} ${ev.victimPieceIds.length} 架飞机！`,
             ev.attackerColor,
             "capture"
           );
         } else if (ev.repelled) {
+          notationTags.push("撞叠机反被弹回");
           this.addLog(
             `${COLOR_METAS[ev.victimColor].name} 撞上${COLOR_METAS[ev.attackerColor].name}叠机，以少撞多反被弹回机库！`,
             ev.attackerColor,
             "capture"
           );
         } else if (ev.mutual) {
+          notationTags.push("同归于尽");
           this.addLog(
             `${COLOR_METAS[ev.attackerColor].name} 与${COLOR_METAS[ev.victimColor].name} 同归于尽`,
             ev.attackerColor,
             "capture"
           );
         } else {
+          notationTags.push(`撞回${COLOR_METAS[ev.victimColor].shortName}×${ev.victimPieceIds.length}`);
           this.addLog(
             `${COLOR_METAS[ev.attackerColor].name} 撞回${COLOR_METAS[ev.victimColor].name} ${ev.victimPieceIds.length} 架飞机！`,
             ev.attackerColor,
@@ -1006,12 +1217,14 @@ export class GameTable {
           );
         }
       } else if (ev.type === "TORNADO_TRIGGER") {
+        notationTags.push(`龙卷风(${ev.ringIndex + 1})`);
         this.addLog(
           `第 ${ev.ringIndex + 1} 格龙卷风触发！卷走 ${ev.moves.length} 架飞机`,
           colorIdx,
           "tornado"
         );
       } else if (ev.type === "PIECE_GOAL") {
+        notationTags.push(`进终点×${ev.pieceIds.length}`);
         this.addLog(
           `${COLOR_METAS[colorIdx].name} ${ev.pieceIds.length} 架飞机抵达终点！`,
           colorIdx,
@@ -1019,6 +1232,10 @@ export class GameTable {
         );
       }
     }
+
+    const pieceLabel = this.formatPieceLabel(move.pieceIds, move.kind);
+    const fromLabel = formatNodeLabel(move.fromNodeId);
+    const toLabel = formatNodeLabel(result.finalNodeId);
 
     // Check victory condition
     const goalCount = this.pieces.filter(
@@ -1044,6 +1261,22 @@ export class GameTable {
         this.pendingAnimBatchId = null;
         this.animAckTokens.clear();
         this.animHiddenAckTokens.clear();
+
+        notationTags.push(
+          this.winnerColor === colorIdx ? "夺冠" : `完赛第${this.rankings.indexOf(colorIdx) + 1}名`
+        );
+        this.recordNotation({
+          round: this.roundNumber,
+          colorIdx,
+          actorName: this.getActorLabel(colorIdx),
+          dice,
+          action: move.kind,
+          pieceLabel,
+          fromLabel,
+          toLabel,
+          tags: notationTags
+        });
+        this.archiveCurrentMatch("completed");
 
         events.push({
           type: "GAME_WIN",
@@ -1072,6 +1305,19 @@ export class GameTable {
       }
       this.seats[colorIdx].autoPlay = false;
 
+      notationTags.push(`完赛第${this.rankings.length}名`);
+      this.recordNotation({
+        round: this.roundNumber,
+        colorIdx,
+        actorName: this.getActorLabel(colorIdx),
+        dice,
+        action: move.kind,
+        pieceLabel,
+        fromLabel,
+        toLabel,
+        tags: notationTags
+      });
+
       events.push({
         type: "PLAYER_FINISH",
         colorIdx,
@@ -1090,6 +1336,18 @@ export class GameTable {
     }
 
     const extraTurn = dice === 6 && this.rules.extraRollOnSix;
+    if (extraTurn) notationTags.push("6点再掷");
+    this.recordNotation({
+      round: this.roundNumber,
+      colorIdx,
+      actorName: this.getActorLabel(colorIdx),
+      dice,
+      action: move.kind,
+      pieceLabel,
+      fromLabel,
+      toLabel,
+      tags: notationTags
+    });
     const transition = this.buildTurnTransition(extraTurn);
     this.beginAnimationWait(events, transition);
   }
@@ -1344,6 +1602,7 @@ export class GameTable {
   }
 
   private resetToSetup(reason: string): void {
+    this.archiveCurrentMatch("restarted");
     this.clearTimers();
     this.phase = "setup";
     this.subPhase = "awaiting_roll";
@@ -1358,6 +1617,10 @@ export class GameTable {
     this.legalMoves = [];
     this.winnerColor = null;
     this.rankings = [];
+    this.gameStartedAt = null;
+    this.notation = [];
+    this.currentMatchId = null;
+    this.currentMatchArchived = false;
     this.restartRequest = null;
     this.pendingTransition = null;
     this.pendingAnimBatchId = null;

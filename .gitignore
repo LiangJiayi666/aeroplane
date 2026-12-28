@@ -3,6 +3,7 @@ dist-client/
 dist-server/
 presets/last-rules.json
 presets/custom-presets.json
+data/
 *.log
 .env
 .env.*

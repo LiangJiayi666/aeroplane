@@ -979,3 +979,164 @@ test("gameTable: mutual requestRestart resets immediately & hidden ack does not 
   table.onRequestRestart("s1");
   table.onRequestRestart("s2");
 });
+
+test("gameTable: records structured notation entries for no_move, takeoff, move, and resets cleanly", () => {
+  let nextDice = 2;
+  const table = new GameTable(
+    {
+      emitState: () => {},
+      emitGameEvents: () => {},
+      emitRulesChanged: () => {},
+      emitError: () => {}
+    },
+    { persistRules: false, rollDice: () => nextDice }
+  );
+
+  table.onConnect("s1", "tok1", "棋手甲");
+  table.onConnect("s2", "tok2", "棋手乙");
+  table.onSeatClaim("s1", 0);
+  table.onSeatClaim("s2", 2);
+  table.onRulesUpdate("s1", { takeoffRolls: [6], startingOnLaunch: 0, extraRollOnSix: true });
+  table.onSeatReady("s1", true);
+  table.onSeatReady("s2", true);
+
+  assert.equal(table.getState().notation.length, 0);
+  assert.notEqual(table.getState().gameStartedAt, null);
+
+  // 1) s1 rolls 2 -> no legal move
+  nextDice = 2;
+  table.onGameRoll("s1");
+  table.onAnimDone("s1");
+  let notation = table.getState().notation;
+  assert.equal(notation.length, 1);
+  assert.equal(notation[0].seq, 1);
+  assert.equal(notation[0].dice, 2);
+  assert.equal(notation[0].action, "no_move");
+  assert.ok(notation[0].tags.includes("无可行棋"));
+
+  // 2) s2 rolls 6 -> takeoff
+  nextDice = 6;
+  table.onGameRoll("s2");
+  const takeoffMove = table.getState().legalMoves[0];
+  table.onGameMove("s2", takeoffMove.moveId);
+  table.onAnimDone("s2");
+  notation = table.getState().notation;
+  assert.equal(notation.length, 2);
+  assert.equal(notation[1].seq, 2);
+  assert.equal(notation[1].action, "takeoff");
+  assert.equal(notation[1].fromLabel, "机库");
+  assert.equal(notation[1].toLabel, "起飞坪");
+  assert.ok(notation[1].tags.includes("起飞"));
+  assert.ok(notation[1].tags.includes("6点再掷"));
+
+  // 3) s2 extra roll 4 -> move onto outer ring
+  nextDice = 4;
+  table.onGameRoll("s2");
+  const walkMove = table.getState().legalMoves[0];
+  table.onGameMove("s2", walkMove.moveId);
+  table.onAnimDone("s2");
+  notation = table.getState().notation;
+  assert.equal(notation.length, 3);
+  assert.equal(notation[2].action, "move");
+  assert.equal(notation[2].fromLabel, "起飞坪");
+  assert.ok(notation[2].toLabel.startsWith("外环 "));
+  assert.ok(notation[2].summary.includes("棋手乙"));
+
+  // 4) Reset clears notation cleanly
+  table.onRequestRestart("s1");
+  table.onRequestRestart("s2");
+  assert.equal(table.getState().notation.length, 0);
+  assert.equal(table.getState().gameStartedAt, null);
+});
+
+test("gameTable: archives completed and mid-game restarted matches into matchHistory", () => {
+  const table = new GameTable(
+    {
+      emitState: () => {},
+      emitGameEvents: () => {},
+      emitRulesChanged: () => {},
+      emitError: () => {}
+    },
+    { persistRules: false, persistHistory: false, rollDice: () => 6 }
+  );
+
+  table.onConnect("s1", "tok1", "玩家一");
+  table.onConnect("s2", "tok2", "玩家二");
+  table.onSeatClaim("s1", 0);
+  table.onSeatClaim("s2", 2);
+  table.onRulesUpdate("s1", {
+    piecesToWin: 2,
+    startingOnLaunch: 1,
+    overshootRule: "win_anyway",
+    extraRollOnSix: false,
+    threeSixesPenalty: "none",
+    enableAirCapture: false,
+    stackEnabled: false,
+    tornado: { ...getDefaultPreset().rules.tornado, enabled: false }
+  });
+  table.onSeatReady("s1", true);
+  table.onSeatReady("s2", true);
+  table.onAnimDone("s1");
+  table.onAnimDone("s2");
+
+  // Match 1: play until completion
+  const sockByColor: Record<number, string> = { 0: "s1", 2: "s2" };
+  for (let i = 0; i < 120; i++) {
+    const st = table.getState();
+    if (st.phase === "finished") break;
+    const sock = sockByColor[st.activeColorIdx!];
+    table.onGameRoll(sock);
+    const after = table.getState();
+    if (after.subPhase === "awaiting_move" && after.legalMoves.length > 0) {
+      const pick =
+        after.legalMoves.find((m) => m.willGoal) ??
+        after.legalMoves.find((m) => m.kind !== "takeoff") ??
+        after.legalMoves[0];
+      table.onGameMove(sock, pick.moveId);
+    }
+    if (table.getState().subPhase === "animating") {
+      table.onAnimDone("s1");
+      table.onAnimDone("s2");
+    }
+  }
+
+  assert.equal(table.getState().phase, "finished");
+  assert.equal(table.getState().matchHistory.length, 1);
+  assert.equal(table.getState().matchHistory[0].endReason, "completed");
+  const match1Id = table.getState().matchHistory[0].matchId;
+  const match1Steps = table.getState().matchHistory[0].totalSteps;
+  assert.ok(match1Steps > 0);
+  assert.equal(table.getMatchHistoryRecord(match1Id)?.notation.length, match1Steps);
+
+  // Returning to setup after completion must NOT duplicate match 1
+  table.onRequestRestart("s1");
+  table.onRequestRestart("s2");
+  assert.equal(table.getState().matchHistory.length, 1);
+
+  // Match 2: play 2 turns then restart mid-game
+  table.onSeatReady("s1", true);
+  table.onSeatReady("s2", true);
+  table.onAnimDone("s1");
+  table.onAnimDone("s2");
+
+  for (let i = 0; i < 2; i++) {
+    const st = table.getState();
+    const sock = sockByColor[st.activeColorIdx!];
+    table.onGameRoll(sock);
+    const m = table.getState().legalMoves[0];
+    table.onGameMove(sock, m.moveId);
+    table.onAnimDone("s1");
+    table.onAnimDone("s2");
+  }
+
+  table.onRequestRestart("s1");
+  table.onRequestRestart("s2");
+
+  const hist = table.getState().matchHistory;
+  assert.equal(hist.length, 2);
+  assert.equal(hist[0].endReason, "restarted");
+  assert.equal(hist[0].totalSteps, 2);
+  assert.equal(hist[1].matchId, match1Id);
+  assert.equal(hist[1].endReason, "completed");
+  assert.equal(table.getAllMatchHistoryRecords().length, 2);
+});

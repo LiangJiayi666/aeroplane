@@ -318,3 +318,23 @@ export function getGridCenterPolygon(): string {
     .map(([x, y]) => toSvg(x, y).join(","))
     .join(" ");
 }
+
+export function formatNodeLabel(nodeId: string): string {
+  if (!nodeId) return "-";
+  if (nodeId.startsWith("hangar_")) return "机库";
+  if (nodeId.startsWith("launch_")) return "起飞坪";
+  if (nodeId.startsWith("goal_")) return "终点";
+  if (nodeId.startsWith("ring_")) {
+    const idx = Number(nodeId.slice(5));
+    return Number.isFinite(idx) ? `外环 ${idx + 1}` : nodeId;
+  }
+  if (nodeId.startsWith("home_")) {
+    const parts = nodeId.split("_");
+    const c = Number(parts[1]);
+    const r = Number(parts[2]);
+    if (Number.isFinite(c) && Number.isFinite(r) && COLOR_METAS[c]) {
+      return `${COLOR_METAS[c].shortName}跑道 ${r + 1}`;
+    }
+  }
+  return nodeId;
+}

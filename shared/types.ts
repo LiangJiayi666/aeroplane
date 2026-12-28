@@ -142,6 +142,52 @@ export interface LogEntry {
   kind?: "info" | "dice" | "capture" | "tornado" | "win" | "rule";
 }
 
+export type NotationAction =
+  | "takeoff"
+  | "move"
+  | "move_stack"
+  | "split_stack"
+  | "no_move"
+  | "three_six_penalty";
+
+export interface NotationEntry {
+  seq: number;
+  round: number;
+  timestamp: number;
+  colorIdx: ColorIdx;
+  actorName: string;
+  dice: number;
+  action: NotationAction;
+  pieceLabel: string;
+  fromLabel: string;
+  toLabel: string;
+  tags: string[];
+  summary: string;
+}
+
+export interface MatchSeatSummary {
+  colorIdx: ColorIdx;
+  mode: SeatMode;
+  ownerName: string;
+}
+
+export interface MatchHistorySummary {
+  matchId: string;
+  startedAt: number;
+  endedAt: number;
+  endReason: "completed" | "restarted";
+  totalRounds: number;
+  totalSteps: number;
+  winnerColor: ColorIdx | null;
+  rankings: ColorIdx[];
+  seats: MatchSeatSummary[];
+}
+
+export interface MatchHistoryRecord extends MatchHistorySummary {
+  rules: RulesConfig;
+  notation: NotationEntry[];
+}
+
 export type AnimationEvent =
   | { type: "ROLL_DICE"; colorIdx: ColorIdx; value: number; consecutiveSixes: number }
   | { type: "THREE_SIX_PENALTY"; colorIdx: ColorIdx; penalty: ThreeSixesPenalty; returnedPieceId?: string; fromNodeId?: string; toNodeId?: string; returnedPieces?: Array<{ pieceId: string; fromNodeId: string; toNodeId: string }> }
@@ -188,6 +234,9 @@ export interface TableState {
   winnerColor: ColorIdx | null;
   rankings: ColorIdx[];
   logs: LogEntry[];
+  gameStartedAt: number | null;
+  notation: NotationEntry[];
+  matchHistory: MatchHistorySummary[];
   restartRequest: RestartRequest | null;
   onlineCount: number;
 }

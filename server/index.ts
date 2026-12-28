@@ -5,6 +5,7 @@ import fastifyStatic from "@fastify/static";
 import Fastify from "fastify";
 import { Server as SocketIOServer } from "socket.io";
 import { GameTable } from "./gameTable.js";
+import { formatAllHistoryTxt } from "./historyStore.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -34,6 +35,49 @@ let table: GameTable;
 
 app.get("/api/health", async () => {
   return table.getHealth();
+});
+
+app.get("/api/history", async () => {
+  return { matches: table.getMatchHistorySummaries() };
+});
+
+app.get("/api/history/export", async (request, reply) => {
+  const query = (request.query ?? {}) as { format?: unknown };
+  const format = query.format === "txt" ? "txt" : "json";
+  const records = table.getAllMatchHistoryRecords(true);
+  if (format === "txt") {
+    reply
+      .header("Content-Type", "text/plain; charset=utf-8")
+      .header("Content-Disposition", 'attachment; filename="aeroplane-chess-all-history.txt"')
+      .send(formatAllHistoryTxt(records));
+    return;
+  }
+  reply
+    .header("Content-Type", "application/json; charset=utf-8")
+    .header("Content-Disposition", 'attachment; filename="aeroplane-chess-all-history.json"')
+    .send(
+      JSON.stringify(
+        {
+          game: "aeroplane-chess",
+          exportedAt: new Date().toISOString(),
+          totalMatches: records.length,
+          matches: records
+        },
+        null,
+        2
+      )
+    );
+});
+
+app.get("/api/history/:matchId", async (request, reply) => {
+  const params = (request.params ?? {}) as { matchId?: unknown };
+  const matchId = typeof params.matchId === "string" ? params.matchId : "";
+  const record = table.getMatchHistoryRecord(matchId);
+  if (!record) {
+    reply.code(404).send({ error: "Match not found" });
+    return;
+  }
+  return record;
 });
 
 app.setNotFoundHandler(async (request, reply) => {

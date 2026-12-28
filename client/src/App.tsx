@@ -16,7 +16,8 @@ import {
   WifiOff,
   Plane,
   Maximize2,
-  Minimize2
+  Minimize2,
+  BookOpen
 } from "lucide-react";
 import { COLOR_METAS } from "@shared/board";
 import type { ColorIdx } from "@shared/types";
@@ -26,6 +27,7 @@ import { BoardSvg } from "./components/BoardSvg";
 import { SeatBar } from "./components/SeatBar";
 import { ControlDock } from "./components/ControlDock";
 import { RulesDrawer } from "./components/RulesDrawer";
+import { NotationDrawer } from "./components/NotationDrawer";
 import { EventLog } from "./components/EventLog";
 
 export default function App() {
@@ -53,7 +55,8 @@ export default function App() {
 
   // UI view state
   const [rulesOpen, setRulesOpen] = useState(false);
-  const [autoRotate, setAutoRotate] = useState(true);
+  const [notationOpen, setNotationOpen] = useState(false);
+  const [rotateOffset, setRotateOffset] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [hoveredMoveId, setHoveredMoveId] = useState<string | null>(null);
   const [selectedStackNodeId, setSelectedStackNodeId] = useState<string | null>(null);
@@ -195,6 +198,10 @@ export default function App() {
   const isMyTurnToMove =
     isMyManualTurn && !isAnimating && state?.subPhase === "awaiting_move";
 
+  const rotateBoardCCW = () => {
+    setRotateOffset((v) => (v + 270) % 360);
+  };
+
   // Desktop keyboard controls (ignored when typing inside inputs/selects/textareas)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -224,10 +231,10 @@ export default function App() {
 
       const keyLower = e.key.toLowerCase();
 
-      // R: Toggle board perspective
+      // R: Rotate board 90 degrees counter-clockwise
       if (keyLower === "r") {
         e.preventDefault();
-        setAutoRotate((v) => !v);
+        rotateBoardCCW();
         return;
       }
 
@@ -533,17 +540,15 @@ export default function App() {
             )}
           </div>
 
-          {/* Perspective toggle */}
+          {/* Rotate board 90° counter-clockwise */}
           <button
             type="button"
-            className={`hdr-pill hdr-btn ${autoRotate ? "is-active" : ""}`}
-            onClick={() => setAutoRotate((v) => !v)}
-            title="切换棋盘视角方向 (快捷键 R)"
+            className="hdr-pill hdr-btn"
+            onClick={rotateBoardCCW}
+            title="逆时针旋转棋盘 90° (快捷键 R)"
           >
             <Compass size={14} />
-            <span className="hide-xs">
-              {autoRotate ? "视角：面向我" : "视角：全局"}
-            </span>
+            <span className="hide-xs">旋转视角</span>
           </button>
 
           {/* Fullscreen toggle */}
@@ -585,11 +590,39 @@ export default function App() {
             />
           </div>
 
+          {/* Notation drawer toggle */}
+          <button
+            type="button"
+            className={`hdr-pill hdr-btn ${notationOpen ? "is-active" : ""}`}
+            onClick={() => {
+              setNotationOpen((v) => {
+                const next = !v;
+                if (next) setRulesOpen(false);
+                return next;
+              });
+            }}
+            title="查看与下载对局棋谱"
+          >
+            <BookOpen size={14} />
+            <span>棋谱</span>
+            {state.notation.length > 0 ? (
+              <strong className="hdr-count-badge">{state.notation.length}</strong>
+            ) : state.matchHistory.length > 0 ? (
+              <strong className="hdr-count-badge">{state.matchHistory.length}局</strong>
+            ) : null}
+          </button>
+
           {/* Rules drawer toggle */}
           <button
             type="button"
             className={`hdr-pill hdr-btn ${rulesOpen ? "is-active" : ""}`}
-            onClick={() => setRulesOpen((v) => !v)}
+            onClick={() => {
+              setRulesOpen((v) => {
+                const next = !v;
+                if (next) setNotationOpen(false);
+                return next;
+              });
+            }}
           >
             <SlidersHorizontal size={14} />
             <span>规则</span>
@@ -684,7 +717,7 @@ export default function App() {
                   tornados={displayTornados}
                   isSetup={isSetup}
                   viewColor={viewColor}
-                  autoRotate={autoRotate}
+                  rotationDeg={(((4 - viewColor) * 90) % 360 + rotateOffset) % 360}
                   legalMoves={isMyTurnToMove ? state.legalMoves : []}
                   isMyTurnToMove={isMyTurnToMove}
                   hoveredMoveId={hoveredMoveId}
@@ -780,6 +813,13 @@ export default function App() {
         onDeletePreset={actions.deletePreset}
       />
 
+      {/* Notation Drawer */}
+      <NotationDrawer
+        open={notationOpen}
+        state={state}
+        onClose={() => setNotationOpen(false)}
+      />
+
       {/* Winner Celebration Overlay (waits for final move animation) */}
       {isFinished && !isAnimating && winnerMeta && !hideWinnerOverlay && (
         <div className="winner-overlay" role="dialog" aria-modal="true" aria-label="对局结算">
@@ -837,6 +877,17 @@ export default function App() {
                   );
                 }
               )}
+            </div>
+
+            <div className="winner-notation-row">
+              <button
+                type="button"
+                className="btn-xs btn-secondary winner-notation-btn"
+                onClick={() => setNotationOpen(true)}
+              >
+                <BookOpen size={13} />
+                查看 / 下载棋谱 ({state.notation.length} 步)
+              </button>
             </div>
 
             {restartReq ? (
