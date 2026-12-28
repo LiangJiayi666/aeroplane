@@ -38,7 +38,8 @@ import {
   loadLastRules,
   sanitizeRules,
   saveCustomPreset,
-  saveLastRules
+  saveLastRules,
+  type PersistedSeatConfig
 } from "./presetsStore.js";
 import {
   chooseAiMove,
@@ -181,19 +182,45 @@ export class GameTable {
     if (this.persistHistory) {
       this.matchHistory = loadMatchHistory();
     }
-    this.seats = ([0, 1, 2, 3] as ColorIdx[]).map((colorIdx) => ({
-      colorIdx,
-      mode: colorIdx === 0 || colorIdx === 2 ? "human" : "empty",
-      ownerToken: null,
-      ownerName: null,
-      connected: false,
-      ready: false,
-      autoPlay: false,
-      aiStrength: 100,
-      aiStyle: "balanced"
-    }));
-    this.presets = loadAllPresets();
     const remembered = this.persistRules ? loadLastRules() : null;
+    const rememberedSeatByColor = new Map<ColorIdx, PersistedSeatConfig>();
+    if (remembered?.seats) {
+      for (const s of remembered.seats) {
+        rememberedSeatByColor.set(s.colorIdx, s);
+      }
+    }
+    this.seats = ([0, 1, 2, 3] as ColorIdx[]).map((colorIdx) => {
+      const saved = rememberedSeatByColor.get(colorIdx);
+      const mode: SeatMode =
+        saved?.mode ?? (colorIdx === 0 || colorIdx === 2 ? "human" : "empty");
+      const aiStrength = saved?.aiStrength ?? 100;
+      const aiStyle: AiStyle = saved?.aiStyle ?? "balanced";
+      if (mode === "ai") {
+        return {
+          colorIdx,
+          mode,
+          ownerToken: null,
+          ownerName: "电脑 AI",
+          connected: true,
+          ready: true,
+          autoPlay: false,
+          aiStrength,
+          aiStyle
+        };
+      }
+      return {
+        colorIdx,
+        mode,
+        ownerToken: null,
+        ownerName: null,
+        connected: false,
+        ready: false,
+        autoPlay: false,
+        aiStrength,
+        aiStyle
+      };
+    });
+    this.presets = loadAllPresets();
     if (remembered) {
       this.rules = cloneRules(remembered.rules);
       this.activePresetName =
@@ -216,7 +243,13 @@ export class GameTable {
   private persistActiveRules(): void {
     if (!this.persistRules) return;
     try {
-      saveLastRules(this.rules, this.activePresetName);
+      const seatConfigs: PersistedSeatConfig[] = this.seats.map((s) => ({
+        colorIdx: s.colorIdx,
+        mode: s.mode,
+        aiStrength: s.aiStrength ?? 100,
+        aiStyle: s.aiStyle ?? "balanced"
+      }));
+      saveLastRules(this.rules, this.activePresetName, seatConfigs);
     } catch {
       // Never break gameplay on disk write error
     }
@@ -581,6 +614,7 @@ export class GameTable {
     seat.autoPlay = false;
 
     this.addLog(`${session.playerName} 认领了${COLOR_METAS[colorIdx].name}`, colorIdx, "info");
+    this.persistActiveRules();
     this.broadcastState();
   }
 
@@ -608,6 +642,7 @@ export class GameTable {
     seat.aiStrength = 100;
     seat.aiStyle = "balanced";
     this.addLog(`${session.playerName} 离开了${COLOR_METAS[colorIdx].name}`, colorIdx, "info");
+    this.persistActiveRules();
     this.broadcastState();
   }
 
@@ -631,10 +666,6 @@ export class GameTable {
       seat.ownerName = mode === "ai" ? "电脑 AI" : null;
       seat.connected = mode === "ai";
       seat.ready = mode === "ai";
-      if (mode === "empty") {
-        seat.aiStrength = 100;
-        seat.aiStyle = "balanced";
-      }
     } else if (seat.ownerToken === null) {
       seat.ownerName = null;
       seat.connected = false;
@@ -643,6 +674,7 @@ export class GameTable {
 
     const modeLabel = mode === "ai" ? "AI" : mode === "empty" ? "空位" : "真人";
     this.addLog(`${session.playerName} 将${COLOR_METAS[colorIdx].name}设为 ${modeLabel}`, colorIdx, "info");
+    this.persistActiveRules();
     this.broadcastState();
   }
 
@@ -793,6 +825,7 @@ export class GameTable {
       colorIdx,
       "info"
     );
+    this.persistActiveRules();
     this.broadcastState();
   }
 

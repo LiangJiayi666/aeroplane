@@ -1,6 +1,20 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { RulesConfig, RulesPreset, TornadoConfig } from "../shared/types.js";
+import type {
+  AiStyle,
+  ColorIdx,
+  RulesConfig,
+  RulesPreset,
+  SeatMode,
+  TornadoConfig
+} from "../shared/types.js";
+
+export interface PersistedSeatConfig {
+  colorIdx: ColorIdx;
+  mode: SeatMode;
+  aiStrength: number;
+  aiStyle: AiStyle;
+}
 
 const CUSTOM_PRESETS_PATH = path.resolve(process.cwd(), "presets", "custom-presets.json");
 const LAST_RULES_PATH = path.resolve(process.cwd(), "presets", "last-rules.json");
@@ -429,16 +443,52 @@ export function deleteCustomPreset(name: string): boolean {
   return true;
 }
 
-export function loadLastRules(): {
+function sanitizePersistedSeats(raw: unknown): PersistedSeatConfig[] | null {
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const byColor = new Map<ColorIdx, PersistedSeatConfig>();
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const c = rec.colorIdx;
+    if (c !== 0 && c !== 1 && c !== 2 && c !== 3) continue;
+    const mode: SeatMode =
+      rec.mode === "empty" || rec.mode === "human" || rec.mode === "ai"
+        ? rec.mode
+        : "empty";
+    const aiStrength = clampInt(rec.aiStrength, 25, 100, 100);
+    const aiStyle: AiStyle =
+      rec.aiStyle === "balanced" ||
+      rec.aiStyle === "aggressive" ||
+      rec.aiStyle === "defensive"
+        ? rec.aiStyle
+        : "balanced";
+    byColor.set(c, { colorIdx: c, mode, aiStrength, aiStyle });
+  }
+  if (byColor.size === 0) return null;
+  return ([0, 1, 2, 3] as ColorIdx[]).map((colorIdx) => {
+    return (
+      byColor.get(colorIdx) ?? {
+        colorIdx,
+        mode: colorIdx === 0 || colorIdx === 2 ? "human" : "empty",
+        aiStrength: 100,
+        aiStyle: "balanced"
+      }
+    );
+  });
+}
+
+export function loadLastRules(filePath = LAST_RULES_PATH): {
   rules: RulesConfig;
   activePresetName: string | null;
+  seats: PersistedSeatConfig[] | null;
 } | null {
   try {
-    if (!fs.existsSync(LAST_RULES_PATH)) return null;
-    const raw = fs.readFileSync(LAST_RULES_PATH, "utf-8");
+    if (!fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, "utf-8");
     const parsed = JSON.parse(raw) as {
       rules?: Partial<RulesConfig>;
       activePresetName?: unknown;
+      seats?: unknown;
     };
     if (!parsed || typeof parsed !== "object" || !parsed.rules) return null;
     return {
@@ -446,7 +496,8 @@ export function loadLastRules(): {
       activePresetName:
         typeof parsed.activePresetName === "string" && parsed.activePresetName.trim()
           ? parsed.activePresetName.trim()
-          : null
+          : null,
+      seats: sanitizePersistedSeats(parsed.seats)
     };
   } catch {
     return null;
@@ -455,14 +506,26 @@ export function loadLastRules(): {
 
 export function saveLastRules(
   rules: RulesConfig,
-  activePresetName: string | null
+  activePresetName: string | null,
+  seats?: PersistedSeatConfig[],
+  filePath = LAST_RULES_PATH
 ): void {
-  const dir = path.dirname(LAST_RULES_PATH);
+  const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
-  const payload = {
+  const finalSeats =
+    seats !== undefined ? seats : loadLastRules(filePath)?.seats ?? undefined;
+  const payload: {
+    rules: RulesConfig;
+    activePresetName: string | null;
+    seats?: PersistedSeatConfig[];
+    updatedAt: string;
+  } = {
     rules: cloneRules(rules),
     activePresetName: activePresetName ?? null,
     updatedAt: new Date().toISOString()
   };
-  fs.writeFileSync(LAST_RULES_PATH, JSON.stringify(payload, null, 2), "utf-8");
+  if (finalSeats && finalSeats.length > 0) {
+    payload.seats = finalSeats.map((s) => ({ ...s }));
+  }
+  fs.writeFileSync(filePath, JSON.stringify(payload, null, 2), "utf-8");
 }

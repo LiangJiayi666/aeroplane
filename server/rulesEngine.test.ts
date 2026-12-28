@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { test } from "node:test";
 import {
   getFlightShortcut,
@@ -14,7 +17,14 @@ import type {
 } from "../shared/types.js";
 import { GameTable, rollCryptoDice } from "./gameTable.js";
 import { formatMatchRecordTxt } from "./historyStore.js";
-import { cloneRules, getDefaultPreset, sanitizeRules } from "./presetsStore.js";
+import {
+  cloneRules,
+  getDefaultPreset,
+  loadLastRules,
+  sanitizeRules,
+  saveLastRules,
+  type PersistedSeatConfig
+} from "./presetsStore.js";
 import {
   chooseAiMove,
   chooseMasterAiMove,
@@ -1509,5 +1519,79 @@ test("tornado CSPRNG: default randomInt spawn, drift, and random_ring stay valid
     const nextRing = relStepToRingIndex(0, trigPieces[0].relStep);
     assert.notEqual(nextRing, curRing);
     assert.notEqual(ringIndexToRelStep(0, nextRing), null);
+  }
+});
+
+test("presetsStore & gameTable: preserves AI seats and AI strength/style across rematches and restarts", () => {
+  const tmpFile = path.join(os.tmpdir(), `aeroplane-last-rules-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
+  try {
+    const seatsToSave: PersistedSeatConfig[] = [
+      { colorIdx: 0, mode: "human", aiStrength: 75, aiStyle: "defensive" },
+      { colorIdx: 1, mode: "ai", aiStrength: 50, aiStyle: "aggressive" },
+      { colorIdx: 2, mode: "human", aiStrength: 100, aiStyle: "balanced" },
+      { colorIdx: 3, mode: "ai", aiStrength: 25, aiStyle: "balanced" }
+    ];
+    const rules = baseRules({ piecesToWin: 3 });
+    saveLastRules(rules, "QQ 经典版", seatsToSave, tmpFile);
+    const loaded = loadLastRules(tmpFile);
+    assert.ok(loaded);
+    assert.equal(loaded.rules.piecesToWin, 3);
+    assert.deepEqual(loaded.seats, seatsToSave);
+
+    // Calling saveLastRules without seats preserves existing seats
+    saveLastRules(baseRules({ piecesToWin: 2 }), null, undefined, tmpFile);
+    const loadedAgain = loadLastRules(tmpFile);
+    assert.ok(loadedAgain);
+    assert.equal(loadedAgain.rules.piecesToWin, 2);
+    assert.deepEqual(loadedAgain.seats, seatsToSave);
+  } finally {
+    if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+  }
+
+  // Across multiple rematches in GameTable, AI seats & configs stay intact
+  const table = new GameTable(
+    {
+      emitState: () => {},
+      emitGameEvents: () => {},
+      emitRulesChanged: () => {},
+      emitError: () => {}
+    },
+    { persistRules: false, persistHistory: false, rollDice: () => 6 }
+  );
+
+  table.onConnect("s1", "tok1", "玩家A");
+  table.onSeatClaim("s1", 0);
+  table.onSeatSetMode("s1", 1, "ai");
+  table.onSeatSetMode("s1", 2, "empty");
+  table.onSeatSetMode("s1", 3, "ai");
+  table.onSeatSetAiConfig("s1", 0, 75, "defensive");
+  table.onSeatSetAiConfig("s1", 1, 50, "aggressive");
+  table.onSeatSetAiConfig("s1", 3, 25, "balanced");
+
+  // Toggle AI seat to empty and back to AI -> retains previous AI strength/style
+  table.onSeatSetMode("s1", 1, "empty");
+  table.onSeatSetMode("s1", 1, "ai");
+  assert.equal(table.getState().seats[1].aiStrength, 50);
+  assert.equal(table.getState().seats[1].aiStyle, "aggressive");
+
+  // Start & restart twice
+  for (let round = 0; round < 2; round++) {
+    table.onSeatReady("s1", true);
+    assert.equal(table.getState().phase, "playing");
+    table.onRequestRestart("s1");
+    assert.equal(table.getState().phase, "setup");
+
+    const st = table.getState();
+    assert.equal(st.seats[0].aiStrength, 75);
+    assert.equal(st.seats[0].aiStyle, "defensive");
+    assert.equal(st.seats[1].mode, "ai");
+    assert.equal(st.seats[1].ready, true);
+    assert.equal(st.seats[1].connected, true);
+    assert.equal(st.seats[1].aiStrength, 50);
+    assert.equal(st.seats[1].aiStyle, "aggressive");
+    assert.equal(st.seats[3].mode, "ai");
+    assert.equal(st.seats[3].ready, true);
+    assert.equal(st.seats[3].aiStrength, 25);
+    assert.equal(st.seats[3].aiStyle, "balanced");
   }
 });
