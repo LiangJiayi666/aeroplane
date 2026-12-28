@@ -385,6 +385,21 @@ export default function App() {
         return;
       }
 
+      // V: Dismiss winner modal to view final board
+      if (
+        keyLower === "v" &&
+        !e.shiftKey &&
+        state.phase === "finished" &&
+        !isAnimating &&
+        !hideWinnerOverlay &&
+        !rulesOpen &&
+        !notationOpen
+      ) {
+        e.preventDefault();
+        setHideWinnerOverlay(true);
+        return;
+      }
+
       // G: Toggle rules drawer
       if (keyLower === "g" && !e.shiftKey) {
         e.preventDefault();
@@ -418,6 +433,11 @@ export default function App() {
           actions.respondRestart(false);
           return;
         }
+        if (state.phase === "finished" && !isAnimating && !hideWinnerOverlay) {
+          e.preventDefault();
+          setHideWinnerOverlay(true);
+          return;
+        }
         setSelectedStackNodeId(null);
       }
     };
@@ -433,6 +453,8 @@ export default function App() {
     playerToken,
     rulesOpen,
     notationOpen,
+    isAnimating,
+    hideWinnerOverlay,
     actions
   ]);
 
@@ -994,9 +1016,11 @@ export default function App() {
                 type="button"
                 className="btn-xs btn-secondary winner-notation-btn"
                 onClick={() => setNotationOpen(true)}
+                title="按 Q 查看/下载棋谱"
               >
                 <BookOpen size={13} />
                 查看 / 下载棋谱 ({state.notation.length} 步)
+                <kbd className="btn-kbd">Q</kbd>
               </button>
             </div>
 
@@ -1023,8 +1047,10 @@ export default function App() {
                         type="button"
                         className="btn btn-secondary"
                         onClick={() => setHideWinnerOverlay(true)}
+                        title="按 V 查看棋盘"
                       >
                         查看棋盘
+                        <kbd className="btn-kbd">V</kbd>
                       </button>
                       <button
                         type="button"
@@ -1068,8 +1094,10 @@ export default function App() {
                   type="button"
                   className="btn btn-secondary"
                   onClick={() => setHideWinnerOverlay(true)}
+                  title="按 Esc 或 V 查看棋盘"
                 >
                   查看棋盘
+                  <kbd className="btn-kbd">Esc</kbd>
                 </button>
                 <button
                   type="button"
