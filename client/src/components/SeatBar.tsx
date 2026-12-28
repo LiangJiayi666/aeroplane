@@ -60,7 +60,6 @@ export const SeatBar: React.FC<SeatBarProps> = ({
   const isSetup = phase === "setup";
 
   const activeSeats = seats.filter((s) => s.mode !== "empty");
-  const mySeat = seats.find((s) => s.mode === "human" && s.ownerToken === playerToken) ?? null;
   const humanSeats = seats.filter((s) => s.mode === "human");
   const claimedHumans = humanSeats.filter((s) => s.ownerToken !== null);
   const allClaimedHumansReady =
@@ -295,6 +294,7 @@ export const SeatBar: React.FC<SeatBarProps> = ({
                           >
                             {seat.ready ? <X size={12} /> : <Check size={12} />}
                             {seat.ready ? "取消准备" : "点击准备"}
+                            <kbd className={`btn-kbd ${seat.ready ? "" : "on-primary"}`}>Enter</kbd>
                           </button>
                           <button
                             type="button"
@@ -415,30 +415,21 @@ export const SeatBar: React.FC<SeatBarProps> = ({
             </span>
             {startHint && <span className="hint-warn"> · {startHint}</span>}
           </div>
-          <div className="seat-start-actions">
-            {mySeat && (
+          {humanSeats.length === 0 && (
+            <div className="seat-start-actions">
               <button
                 type="button"
-                className={`btn btn-sm ${mySeat.ready ? "btn-secondary" : "btn-ready-cta"}`}
-                onClick={() => onSetReady(!mySeat.ready)}
-                disabled={!connected}
-                title="按 Enter 切换准备"
+                className="btn btn-sm btn-primary btn-start-game"
+                onClick={onStartGame}
+                disabled={!canStart}
+                title="按 Enter 开始纯 AI 对局"
               >
-                {mySeat.ready ? <X size={15} /> : <Check size={15} />}
-                {mySeat.ready ? "取消准备" : "点击准备"}
-                <kbd className={`btn-kbd ${mySeat.ready ? "" : "on-primary"}`}>Enter</kbd>
+                <Play size={15} />
+                开始对局
+                <kbd className="btn-kbd on-primary">Enter</kbd>
               </button>
-            )}
-            <button
-              type="button"
-              className="btn btn-sm btn-primary btn-start-game"
-              onClick={onStartGame}
-              disabled={!canStart}
-            >
-              <Play size={15} />
-              开始对局
-            </button>
-          </div>
+            </div>
+          )}
         </div>
       )}
     </section>
