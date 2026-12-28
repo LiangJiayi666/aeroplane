@@ -119,7 +119,9 @@ function inferDiceFromMoves(
     tornado: { ...rules.tornado, enabled: false }
   };
 
-  const sample = moves.find((m) => m.kind !== "takeoff");
+  const sample =
+    moves.find((m) => m.kind !== "takeoff" && !m.willHitTornado) ??
+    moves.find((m) => m.kind !== "takeoff");
   if (!sample) {
     return rules.takeoffRolls[0] ?? 6;
   }

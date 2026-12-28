@@ -1687,3 +1687,93 @@ test("computeLegalMoves: sets willStack and stackResultSize when forming a new s
     assert.equal(split.willStack, false);
   }
 });
+
+test("computeLegalMoves: truncates previewPath and toNodeId at tornado tile when triggered", () => {
+  const passRules = baseRules({
+    enableJump: true,
+    enableFlight: true,
+    allowJumpThenFly: true,
+    tornado: {
+      enabled: true,
+      triggerOn: "pass",
+      effect: "random_ring",
+      triggerLandingEffects: true
+    }
+  });
+  const landRules = baseRules({
+    enableJump: true,
+    enableFlight: true,
+    allowJumpThenFly: true,
+    tornado: {
+      enabled: true,
+      triggerOn: "land",
+      effect: "random_ring",
+      triggerLandingEffects: true
+    }
+  });
+
+  // 1) triggerOn: "pass", relStep 1, roll 5, tornado at relStep 3 -> stops at 3, no jump to 10
+  {
+    const tRing = relStepToRingIndex(0, 3);
+    const tornados: ActiveTornado[] = [{ id: "tp1", ringIndex: tRing, remainingRounds: null, source: "initial" }];
+    const pieces = [makePiece(0, 0, "track", 1)];
+    const mv = computeLegalMoves(pieces, 0, 5, passRules, tornados)[0];
+    assert.equal(mv.willHitTornado, true);
+    assert.equal(mv.toNodeId, `ring_${tRing}`);
+    assert.deepEqual(mv.previewPath, [
+      `ring_${relStepToRingIndex(0, 1)}`,
+      `ring_${relStepToRingIndex(0, 2)}`,
+      `ring_${tRing}`
+    ]);
+    assert.equal(mv.willJump, false);
+  }
+
+  // 2) triggerOn: "land", relStep 1, roll 5, tornado at relStep 3 -> passes over cleanly, jumps 6 -> 10
+  {
+    const tRing = relStepToRingIndex(0, 3);
+    const tornados: ActiveTornado[] = [{ id: "tl1", ringIndex: tRing, remainingRounds: null, source: "initial" }];
+    const pieces = [makePiece(0, 0, "track", 1)];
+    const mv = computeLegalMoves(pieces, 0, 5, landRules, tornados)[0];
+    assert.equal(mv.willHitTornado, false);
+    assert.equal(mv.willJump, true);
+    assert.equal(mv.toNodeId, `ring_${relStepToRingIndex(0, 10)}`);
+  }
+
+  // 3) triggerOn: "land", relStep 4, roll 2, tornado at relStep 6 (jump tile) -> stops at 6, no jump
+  {
+    const tRing = relStepToRingIndex(0, 6);
+    const tornados: ActiveTornado[] = [{ id: "tl2", ringIndex: tRing, remainingRounds: null, source: "initial" }];
+    const pieces = [makePiece(0, 0, "track", 4)];
+    const mv = computeLegalMoves(pieces, 0, 2, landRules, tornados)[0];
+    assert.equal(mv.willHitTornado, true);
+    assert.equal(mv.toNodeId, `ring_${tRing}`);
+    assert.equal(mv.willJump, false);
+  }
+
+  // 4) triggerOn: "land", relStep 12, roll 2 -> jumps 14 -> 18 where tornado sits -> stops at 18, no fly
+  {
+    const tRing = relStepToRingIndex(0, 18);
+    const tornados: ActiveTornado[] = [{ id: "tl3", ringIndex: tRing, remainingRounds: null, source: "initial" }];
+    const pieces = [makePiece(0, 0, "track", 12)];
+    const mv = computeLegalMoves(pieces, 0, 2, landRules, tornados)[0];
+    assert.equal(mv.willJump, true);
+    assert.equal(mv.willHitTornado, true);
+    assert.equal(mv.willFly, false);
+    assert.equal(mv.toNodeId, `ring_${tRing}`);
+  }
+
+  // 5) triggerOn: "pass" with triggerLandingEffects and enemy at ring 0 (where dummy rng=0 sends piece) -> no false willCapture
+  {
+    const tRing = relStepToRingIndex(0, 3);
+    const enemyRel = ringIndexToRelStep(2, 0)!;
+    const tornados: ActiveTornado[] = [{ id: "tp2", ringIndex: tRing, remainingRounds: null, source: "initial" }];
+    const pieces = [
+      makePiece(0, 0, "track", 1),
+      makePiece(2, 0, "track", enemyRel)
+    ];
+    const mv = computeLegalMoves(pieces, 0, 5, passRules, tornados)[0];
+    assert.equal(mv.willHitTornado, true);
+    assert.equal(mv.willCapture, false);
+    assert.equal(mv.toNodeId, `ring_${tRing}`);
+  }
+});

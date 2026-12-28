@@ -82,8 +82,8 @@ function pointsStr(poly: Array<[number, number]>): string {
 
 function getPreviewColor(move: LegalMoveOption): string {
   if (move.willGoal) return ACCENT_GOAL;
-  if (move.willCapture) return ACCENT_CAPTURE;
   if (move.willHitTornado) return ACCENT_TORNADO;
+  if (move.willCapture) return ACCENT_CAPTURE;
   if (move.willFly || move.willJump) return ACCENT_JUMP_FLY;
   return ACCENT_MOVE;
 }
