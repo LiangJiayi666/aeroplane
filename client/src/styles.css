@@ -597,6 +597,121 @@ button:disabled {
   padding: 10px 12px;
 }
 
+/* Large centered 2x2 lobby shown during setup (board & side rail hidden) */
+.main-workspace.is-setup-lobby {
+  max-width: 1120px;
+  min-height: calc(100dvh - 56px);
+  justify-content: center;
+  padding: 28px 24px 36px;
+}
+
+.seat-bar.seat-bar-setup {
+  padding: 22px 24px;
+  border-radius: var(--radius-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.seat-bar-setup .seat-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.seat-bar-setup .seat-card {
+  min-height: 176px;
+  padding: 18px 20px;
+  border-radius: var(--radius-md);
+  gap: 14px;
+  justify-content: space-between;
+}
+
+.seat-bar-setup .seat-card-bottom {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex: 1;
+  justify-content: flex-end;
+}
+
+.seat-bar-setup .seat-dot {
+  width: 14px;
+  height: 14px;
+}
+
+.seat-bar-setup .seat-name {
+  font-size: 17px;
+}
+
+.seat-bar-setup .seat-tag {
+  font-size: 11px;
+  padding: 2px 8px;
+}
+
+.seat-bar-setup .mode-pill {
+  font-size: 12px;
+  padding: 4px 10px;
+  gap: 4px;
+}
+
+.seat-bar-setup .seat-owner-info {
+  font-size: 15px;
+}
+
+.seat-bar-setup .seat-subtext {
+  font-size: 13px;
+}
+
+.seat-bar-setup .btn-xs {
+  font-size: 13px;
+  padding: 6px 12px;
+}
+
+.seat-bar-setup .seat-ai-label {
+  font-size: 12px;
+}
+
+.seat-bar-setup .seat-ai-select {
+  height: 32px;
+  font-size: 13px;
+  padding: 0 8px;
+}
+
+.seat-bar-setup .seat-start-bar {
+  margin-top: 0;
+  padding-top: 14px;
+}
+
+.seat-bar-setup .seat-start-hint {
+  font-size: 14px;
+}
+
+.seat-bar-setup .seat-start-actions .btn {
+  height: 42px;
+  padding: 0 20px;
+  font-size: 14px;
+}
+
+@media (max-width: 720px) {
+  .main-workspace.is-setup-lobby {
+    padding: 16px 12px 24px;
+  }
+
+  .seat-bar.seat-bar-setup {
+    padding: 14px;
+  }
+
+  .seat-bar-setup .seat-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .seat-bar-setup .seat-card {
+    min-height: auto;
+    padding: 14px 15px;
+  }
+}
+
 .seat-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

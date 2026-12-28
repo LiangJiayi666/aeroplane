@@ -779,7 +779,7 @@ export default function App() {
       </header>
 
       {/* Main Content */}
-      <main className="main-workspace">
+      <main className={`main-workspace ${isSetup ? "is-setup-lobby" : ""}`}>
         {/* SeatBar only shown during setup; hidden once match starts */}
         {isSetup && (
           <SeatBar
@@ -825,7 +825,8 @@ export default function App() {
           </div>
         )}
 
-        {/* Board + Right Control Rail */}
+        {/* Board + Right Control Rail (hidden during setup lobby) */}
+        {!isSetup && (
         <div className="table-layout">
           {/* Board Stage */}
           <section className="board-stage" aria-label="飞行棋棋盘">
@@ -929,6 +930,7 @@ export default function App() {
             <EventLog logs={state.logs} />
           </aside>
         </div>
+        )}
       </main>
 
       {/* Rules Drawer */}
