@@ -8,6 +8,9 @@ import type {
   GameEventsPayload,
   LegalMoveOption,
   LogEntry,
+  MatchHistoryRecord,
+  MatchHistorySummary,
+  MatchSeatSummary,
   NotationAction,
   NotationEntry,
   Piece,
@@ -21,6 +24,11 @@ import type {
   TableState,
   TurnSubPhase
 } from "../shared/types.js";
+import {
+  loadMatchHistory,
+  saveMatchHistory,
+  toHistorySummary
+} from "./historyStore.js";
 import {
   cloneRules,
   deleteCustomPreset,
@@ -118,6 +126,7 @@ export function rollCryptoDice(): number {
 export class GameTable {
   private readonly broadcaster: TableBroadcaster;
   private readonly persistRules: boolean;
+  private readonly persistHistory: boolean;
   private readonly rollDice: () => number;
   private readonly sessions = new Map<string, SessionInfo>();
   private readonly tokenSockets = new Map<string, Set<string>>();
@@ -144,6 +153,9 @@ export class GameTable {
   private logs: LogEntry[] = [];
   private gameStartedAt: number | null = null;
   private notation: NotationEntry[] = [];
+  private matchHistory: MatchHistoryRecord[] = [];
+  private currentMatchId: string | null = null;
+  private currentMatchArchived = false;
   private restartRequest: RestartRequest | null = null;
   private lastMovedPieceIdByColor = new Map<ColorIdx, string>();
 
@@ -159,11 +171,15 @@ export class GameTable {
 
   constructor(
     broadcaster: TableBroadcaster,
-    options?: { persistRules?: boolean; rollDice?: () => number }
+    options?: { persistRules?: boolean; persistHistory?: boolean; rollDice?: () => number }
   ) {
     this.broadcaster = broadcaster;
     this.persistRules = options?.persistRules ?? true;
+    this.persistHistory = options?.persistHistory ?? this.persistRules;
     this.rollDice = options?.rollDice ?? rollCryptoDice;
+    if (this.persistHistory) {
+      this.matchHistory = loadMatchHistory();
+    }
     this.seats = ([0, 1, 2, 3] as ColorIdx[]).map((colorIdx) => ({
       colorIdx,
       mode: colorIdx === 0 || colorIdx === 2 ? "human" : "empty",
@@ -217,6 +233,88 @@ export class GameTable {
 
   private getSession(socketId: string): SessionInfo | null {
     return this.sessions.get(socketId) ?? null;
+  }
+
+  private buildCurrentMatchRecord(endReason: "completed" | "restarted"): MatchHistoryRecord {
+    const seats: MatchSeatSummary[] = this.seats
+      .filter((s) => s.mode !== "empty")
+      .map((s) => ({
+        colorIdx: s.colorIdx,
+        mode: s.mode,
+        ownerName: s.mode === "ai" ? "电脑 AI" : s.ownerName || "玩家"
+      }));
+    return {
+      matchId:
+        this.currentMatchId ??
+        `match_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      startedAt: this.gameStartedAt ?? Date.now(),
+      endedAt: Date.now(),
+      endReason,
+      totalRounds: this.roundNumber,
+      totalSteps: this.notation.length,
+      winnerColor: this.winnerColor,
+      rankings: [...this.rankings],
+      seats,
+      rules: cloneRules(this.rules),
+      notation: this.notation.map((n) => ({ ...n, tags: [...n.tags] }))
+    };
+  }
+
+  private archiveCurrentMatch(endReason: "completed" | "restarted"): void {
+    if (this.currentMatchArchived || this.notation.length === 0 || this.gameStartedAt === null) {
+      return;
+    }
+    const record = this.buildCurrentMatchRecord(endReason);
+    this.matchHistory.unshift(record);
+    if (this.matchHistory.length > 200) {
+      this.matchHistory.splice(200);
+    }
+    this.currentMatchArchived = true;
+    if (this.persistHistory) {
+      try {
+        saveMatchHistory(this.matchHistory);
+      } catch {
+        // Never break gameplay on disk write error
+      }
+    }
+  }
+
+  public getMatchHistorySummaries(): MatchHistorySummary[] {
+    return this.matchHistory.map(toHistorySummary);
+  }
+
+  public getMatchHistoryRecord(matchId: string): MatchHistoryRecord | null {
+    const found = this.matchHistory.find((r) => r.matchId === matchId);
+    if (!found) return null;
+    return {
+      ...found,
+      rankings: [...found.rankings],
+      seats: found.seats.map((s) => ({ ...s })),
+      rules: cloneRules(found.rules),
+      notation: found.notation.map((n) => ({ ...n, tags: [...n.tags] }))
+    };
+  }
+
+  public getAllMatchHistoryRecords(includeCurrentActive = false): MatchHistoryRecord[] {
+    const out: MatchHistoryRecord[] = [];
+    if (
+      includeCurrentActive &&
+      !this.currentMatchArchived &&
+      this.notation.length > 0 &&
+      this.gameStartedAt !== null
+    ) {
+      out.push(this.buildCurrentMatchRecord("restarted"));
+    }
+    for (const r of this.matchHistory) {
+      out.push({
+        ...r,
+        rankings: [...r.rankings],
+        seats: r.seats.map((s) => ({ ...s })),
+        rules: cloneRules(r.rules),
+        notation: r.notation.map((n) => ({ ...n, tags: [...n.tags] }))
+      });
+    }
+    return out;
   }
 
   private addLog(
@@ -316,6 +414,7 @@ export class GameTable {
       logs: [...this.logs],
       gameStartedAt: this.gameStartedAt,
       notation: this.notation.map((n) => ({ ...n, tags: [...n.tags] })),
+      matchHistory: this.matchHistory.map(toHistorySummary),
       restartRequest: this.restartRequest ? { ...this.restartRequest } : null,
       onlineCount: this.getOnlineCount()
     };
@@ -827,6 +926,8 @@ export class GameTable {
     this.rankings = [];
     this.gameStartedAt = Date.now();
     this.notation = [];
+    this.currentMatchId = `match_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    this.currentMatchArchived = false;
     this.restartRequest = null;
     this.pendingTransition = null;
     this.pendingAnimBatchId = null;
@@ -1175,6 +1276,7 @@ export class GameTable {
           toLabel,
           tags: notationTags
         });
+        this.archiveCurrentMatch("completed");
 
         events.push({
           type: "GAME_WIN",
@@ -1500,6 +1602,7 @@ export class GameTable {
   }
 
   private resetToSetup(reason: string): void {
+    this.archiveCurrentMatch("restarted");
     this.clearTimers();
     this.phase = "setup";
     this.subPhase = "awaiting_roll";
@@ -1516,6 +1619,8 @@ export class GameTable {
     this.rankings = [];
     this.gameStartedAt = null;
     this.notation = [];
+    this.currentMatchId = null;
+    this.currentMatchArchived = false;
     this.restartRequest = null;
     this.pendingTransition = null;
     this.pendingAnimBatchId = null;

@@ -605,9 +605,11 @@ export default function App() {
           >
             <BookOpen size={14} />
             <span>棋谱</span>
-            {state.notation.length > 0 && (
+            {state.notation.length > 0 ? (
               <strong className="hdr-count-badge">{state.notation.length}</strong>
-            )}
+            ) : state.matchHistory.length > 0 ? (
+              <strong className="hdr-count-badge">{state.matchHistory.length}局</strong>
+            ) : null}
           </button>
 
           {/* Rules drawer toggle */}
