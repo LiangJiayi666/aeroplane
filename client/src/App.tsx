@@ -178,6 +178,10 @@ export default function App() {
 
   const mySeatColor: ColorIdx | null = activeMySeat ? activeMySeat.colorIdx : null;
   const viewColor: ColorIdx = mySeatColor ?? 0;
+  const hasConnectedHumans = Boolean(
+    state?.seats.some((s) => s.mode === "human" && s.ownerToken !== null && s.connected)
+  );
+  const canControlRestart = mySeats.length > 0 || !hasConnectedHumans;
 
   const activeSeatObj =
     state && state.activeColorIdx !== null
@@ -234,7 +238,13 @@ export default function App() {
       // Shift+R: Request restart (or accept pending restart invite); R: Rotate board 90° CCW
       if (keyLower === "r") {
         if (e.shiftKey) {
-          if (connected && state.phase !== "setup" && !rulesOpen && !notationOpen) {
+          if (
+            connected &&
+            state.phase !== "setup" &&
+            !rulesOpen &&
+            !notationOpen &&
+            canControlRestart
+          ) {
             e.preventDefault();
             if (state.restartRequest === null) {
               actions.requestRestart();
@@ -254,7 +264,8 @@ export default function App() {
         state.restartRequest !== null &&
         connected &&
         !rulesOpen &&
-        !notationOpen
+        !notationOpen &&
+        canControlRestart
       ) {
         if (keyLower === "y" && state.restartRequest.fromToken !== playerToken) {
           e.preventDefault();
@@ -320,7 +331,7 @@ export default function App() {
       if (e.key === "Enter") {
         if (!rulesOpen && !notationOpen && connected) {
           if (state.restartRequest !== null) {
-            if (state.restartRequest.fromToken !== playerToken) {
+            if (canControlRestart && state.restartRequest.fromToken !== playerToken) {
               e.preventDefault();
               actions.respondRestart(true);
             }
@@ -331,13 +342,19 @@ export default function App() {
             if (activeMySeat) {
               actions.setReady(!activeMySeat.ready);
             } else {
-              actions.startGame();
+              const hasHumanSeat = state.seats.some((s) => s.mode === "human");
+              const aiCount = state.seats.filter((s) => s.mode === "ai").length;
+              if (!hasHumanSeat && aiCount >= 2) {
+                actions.startGame();
+              }
             }
             return;
           }
           if (state.phase === "finished") {
-            e.preventDefault();
-            actions.requestRestart();
+            if (canControlRestart) {
+              e.preventDefault();
+              actions.requestRestart();
+            }
             return;
           }
         }
@@ -428,7 +445,7 @@ export default function App() {
           setNotationOpen(false);
           return;
         }
-        if (state.restartRequest !== null && connected) {
+        if (state.restartRequest !== null && connected && canControlRestart) {
           e.preventDefault();
           actions.respondRestart(false);
           return;
@@ -450,6 +467,7 @@ export default function App() {
     selectedStackNodeId,
     connected,
     activeMySeat,
+    canControlRestart,
     playerToken,
     rulesOpen,
     notationOpen,
@@ -761,8 +779,8 @@ export default function App() {
             <kbd className="hdr-kbd hide-xs">G</kbd>
           </button>
 
-          {/* Restart button */}
-          {!isSetup && (
+          {/* Restart button (only for seated players or AI-only tables) */}
+          {!isSetup && canControlRestart && (
             <button
               type="button"
               className="hdr-pill hdr-btn hdr-restart"

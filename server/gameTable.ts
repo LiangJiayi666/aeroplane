@@ -553,10 +553,35 @@ export class GameTable {
     return seat.mode === "ai" || (seat.mode === "human" && Boolean(seat.autoPlay));
   }
 
-  private getActiveSeatColors(): ColorIdx[] {
-    return this.seats
-      .filter((s) => s.mode === "ai" || (s.mode === "human" && s.ownerToken !== null))
-      .map((s) => s.colorIdx);
+  private resetAllHumanReady(excludeToken?: string): boolean {
+    let changed = false;
+    for (const s of this.seats) {
+      if (s.mode === "human" && s.ready && s.ownerToken !== excludeToken) {
+        s.ready = false;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  private checkStartEligibility(): { ok: true } | { ok: false; reason: string } {
+    const humanSeats = this.seats.filter((s) => s.mode === "human");
+    if (humanSeats.some((s) => s.ownerToken === null)) {
+      return { ok: false, reason: "仍有空置的人类座位未入座" };
+    }
+    const activeSeats = this.seats.filter(
+      (s) => s.mode === "ai" || (s.mode === "human" && s.ownerToken !== null)
+    );
+    if (activeSeats.length < 2) {
+      return { ok: false, reason: "至少需要 2 个已配置座位（真人或 AI）才能开始" };
+    }
+    if (humanSeats.some((s) => !s.connected)) {
+      return { ok: false, reason: "有已入座玩家不在线，无法开始" };
+    }
+    if (humanSeats.length > 0 && humanSeats.some((s) => !s.ready)) {
+      return { ok: false, reason: "请等待所有真人玩家点击准备" };
+    }
+    return { ok: true };
   }
 
   private getConnectedHumanTokensOnActiveSeats(): string[] {
@@ -622,14 +647,31 @@ export class GameTable {
       set.delete(socketId);
       if (set.size === 0) {
         this.tokenSockets.delete(session.playerToken);
-        for (const seat of this.seats) {
-          if (seat.ownerToken === session.playerToken) {
-            seat.connected = false;
+        if (this.phase === "setup") {
+          for (const seat of this.seats) {
+            if (seat.mode === "human" && seat.ownerToken === session.playerToken) {
+              seat.ownerToken = null;
+              seat.ownerName = null;
+              seat.connected = false;
+              seat.ready = false;
+              seat.autoPlay = false;
+              this.addLog(
+                `${session.playerName} 离线，已自动释放${COLOR_METAS[seat.colorIdx].name}`,
+                seat.colorIdx,
+                "info"
+              );
+            }
           }
-        }
-        // If someone dropped during animation wait, check if remaining acks complete
-        if (this.phase === "playing" && this.subPhase === "animating") {
-          this.checkAnimCompletion();
+        } else {
+          for (const seat of this.seats) {
+            if (seat.ownerToken === session.playerToken) {
+              seat.connected = false;
+            }
+          }
+          // If someone dropped during animation wait, check if remaining acks complete
+          if (this.phase === "playing" && this.subPhase === "animating") {
+            this.checkAnimCompletion();
+          }
         }
       }
     }
@@ -682,6 +724,14 @@ export class GameTable {
       return;
     }
 
+    // Under 1B, the same player can hold multiple seats; reset ready across all of them so
+    // the player never ends up half-ready / half-unready after claiming an extra seat.
+    for (const s of this.seats) {
+      if (s.mode === "human" && s.ownerToken === session.playerToken) {
+        s.ready = false;
+      }
+    }
+
     seat.mode = "human";
     seat.ownerToken = session.playerToken;
     seat.ownerName = session.playerName;
@@ -709,14 +759,12 @@ export class GameTable {
       return;
     }
 
-    seat.mode = "empty";
+    seat.mode = "human";
     seat.ownerToken = null;
     seat.ownerName = null;
     seat.connected = false;
     seat.ready = false;
     seat.autoPlay = false;
-    seat.aiStrength = 100;
-    seat.aiStyle = "balanced";
     this.addLog(`${session.playerName} 离开了${COLOR_METAS[colorIdx].name}`, colorIdx, "info");
     this.persistActiveRules();
     this.broadcastState();
@@ -735,6 +783,19 @@ export class GameTable {
     }
 
     const seat = this.seats[colorIdx];
+    if (
+      seat.mode === "human" &&
+      seat.ownerToken !== null &&
+      seat.ownerToken !== session.playerToken &&
+      seat.connected
+    ) {
+      this.broadcaster.emitError(
+        socketId,
+        `${COLOR_METAS[colorIdx].name}已被 ${seat.ownerName} 占座，无法更改模式`
+      );
+      return;
+    }
+
     seat.mode = mode;
     seat.autoPlay = false;
     if (mode === "ai" || mode === "empty") {
@@ -748,9 +809,18 @@ export class GameTable {
       seat.ready = false;
     }
 
+    // Reset ready for OTHER human players so lineup changes never ambush them
+    this.resetAllHumanReady(session.playerToken);
+
     const modeLabel = mode === "ai" ? "AI" : mode === "empty" ? "空位" : "真人";
     this.addLog(`${session.playerName} 将${COLOR_METAS[colorIdx].name}设为 ${modeLabel}`, colorIdx, "info");
     this.persistActiveRules();
+
+    const humanSeats = this.seats.filter((s) => s.mode === "human");
+    if (humanSeats.length > 0 && this.checkStartEligibility().ok) {
+      this.startGameInternal();
+      return;
+    }
     this.broadcastState();
   }
 
@@ -896,6 +966,7 @@ export class GameTable {
       defensive: "稳健"
     };
     const roleLabel = seat.mode === "human" ? "托管 AI" : " AI";
+    this.resetAllHumanReady();
     this.addLog(
       `${session.playerName} 将${COLOR_METAS[colorIdx].name}${roleLabel} 设为 大师 ${seat.aiStrength ?? 100}% · ${styleNames[seat.aiStyle ?? "balanced"]}`,
       colorIdx,
@@ -922,17 +993,7 @@ export class GameTable {
       seat.ready = isReady;
     }
 
-    // Auto-start when >= 2 active seats exist, no unclaimed human seats remain,
-    // and every claimed human seat is ready.
-    const activeColors = this.getActiveSeatColors();
-    const humanSeats = this.seats.filter((s) => s.mode === "human");
-    const hasUnclaimedHuman = humanSeats.some((s) => s.ownerToken === null);
-    const allHumansReady =
-      humanSeats.length > 0 &&
-      !hasUnclaimedHuman &&
-      humanSeats.every((s) => s.ready);
-
-    if (isReady && activeColors.length >= 2 && allHumansReady) {
+    if (isReady && this.checkStartEligibility().ok) {
       this.startGameInternal();
       return;
     }
@@ -965,6 +1026,7 @@ export class GameTable {
         ? summary.trim().slice(0, 80)
         : "调整了自定义规则";
 
+    this.resetAllHumanReady();
     this.addLog(`${session.playerName}：${text}`, undefined, "rule");
     this.persistActiveRules();
     this.emitRulesChanged(session.playerName, text);
@@ -988,6 +1050,7 @@ export class GameTable {
     this.rules = cloneRules(preset.rules);
     this.activePresetName = preset.name;
     const summary = `切换预设为「${preset.name}」`;
+    this.resetAllHumanReady();
     this.addLog(`${session.playerName}${summary}`, undefined, "rule");
     this.persistActiveRules();
     this.emitRulesChanged(session.playerName, summary);
@@ -1060,22 +1123,29 @@ export class GameTable {
       return;
     }
 
-    const activeSeats = this.seats.filter(
-      (s) => s.mode === "ai" || (s.mode === "human" && s.ownerToken !== null)
-    );
-    if (activeSeats.length < 2) {
-      this.broadcaster.emitError(socketId, "至少需要 2 个已配置座位（真人或 AI）才能开始");
+    const humanSeats = this.seats.filter((s) => s.mode === "human");
+    if (humanSeats.some((s) => s.ownerToken === null)) {
+      this.broadcaster.emitError(socketId, "仍有空置的人类座位未入座");
       return;
     }
 
-    const humanSeats = activeSeats.filter((s) => s.mode === "human");
-    // If there are multiple human seats, require all to be ready
-    if (humanSeats.length >= 2 && humanSeats.some((s) => !s.ready)) {
-      this.broadcaster.emitError(socketId, "请等待所有真人玩家点击准备");
-      return;
+    if (humanSeats.length > 0) {
+      const callerOwned = humanSeats.filter((s) => s.ownerToken === session.playerToken);
+      if (callerOwned.length === 0) {
+        this.broadcaster.emitError(socketId, "请先入座再开始对局");
+        return;
+      }
+      if (callerOwned.length === humanSeats.length) {
+        for (const seat of callerOwned) {
+          seat.ready = true;
+        }
+      }
     }
-    if (humanSeats.length === 1 && humanSeats[0].ownerToken === session.playerToken) {
-      humanSeats[0].ready = true;
+
+    const eligibility = this.checkStartEligibility();
+    if (!eligibility.ok) {
+      this.broadcaster.emitError(socketId, eligibility.reason);
+      return;
     }
 
     this.startGameInternal();
@@ -1765,6 +1835,12 @@ export class GameTable {
     if (!session) return;
     if (this.phase === "setup") return;
 
+    const connectedHumans = this.getConnectedHumanTokensOnActiveSeats();
+    if (connectedHumans.length > 0 && !connectedHumans.includes(session.playerToken)) {
+      this.broadcaster.emitError(socketId, "仅参战玩家可发起或响应重开");
+      return;
+    }
+
     if (this.restartRequest !== null) {
       if (this.restartRequest.fromToken === session.playerToken) {
         return;
@@ -1795,6 +1871,12 @@ export class GameTable {
   public onRespondRestart(socketId: string, accept: unknown): void {
     const session = this.getSession(socketId);
     if (!session || !this.restartRequest) return;
+
+    const connectedHumans = this.getConnectedHumanTokensOnActiveSeats();
+    if (connectedHumans.length > 0 && !connectedHumans.includes(session.playerToken)) {
+      this.broadcaster.emitError(socketId, "仅参战玩家可发起或响应重开");
+      return;
+    }
 
     const accepted = Boolean(accept);
     if (!accepted && this.restartRequest.fromToken === session.playerToken) {

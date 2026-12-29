@@ -65,11 +65,13 @@ export const SeatBar: React.FC<SeatBarProps> = ({
   const allClaimedHumansReady =
     claimedHumans.length === 0 || claimedHumans.every((s) => s.ready);
   const hasUnclaimedHuman = humanSeats.some((s) => s.ownerToken === null);
+  const hasOfflineHuman = claimedHumans.some((s) => !s.connected);
   const canStart =
     connected &&
     isSetup &&
     activeSeats.length >= 2 &&
     !hasUnclaimedHuman &&
+    !hasOfflineHuman &&
     allClaimedHumansReady;
 
   let startHint = "";
@@ -77,6 +79,8 @@ export const SeatBar: React.FC<SeatBarProps> = ({
     startHint = "至少需要 2 个座位启用";
   } else if (hasUnclaimedHuman) {
     startHint = "仍有空置的人类座位未入座";
+  } else if (hasOfflineHuman) {
+    startHint = "有已入座玩家不在线";
   } else if (!allClaimedHumansReady) {
     startHint = "等待已入座玩家点击准备";
   }
@@ -99,6 +103,8 @@ export const SeatBar: React.FC<SeatBarProps> = ({
           const isTurn = !isSetup && activeColorIdx === seat.colorIdx;
           const isOffline =
             seat.mode === "human" && seat.ownerToken !== null && !seat.connected;
+          const isOccupiedByOtherOnline =
+            seat.mode === "human" && seat.ownerToken !== null && !isMine && seat.connected;
           const finishedCount = pieces.filter(
             (p) => p.colorIdx === seat.colorIdx && p.state === "goal"
           ).length;
@@ -156,8 +162,12 @@ export const SeatBar: React.FC<SeatBarProps> = ({
                         type="button"
                         className={`mode-pill ${seat.mode === opt.value ? "active" : ""}`}
                         onClick={() => onSetSeatMode(seat.colorIdx, opt.value)}
-                        title={`切换${meta.name}为${opt.label}`}
-                        disabled={!connected}
+                        title={
+                          isOccupiedByOtherOnline
+                            ? `${meta.name}已被 ${seat.ownerName} 占座`
+                            : `切换${meta.name}为${opt.label}`
+                        }
+                        disabled={!connected || isOccupiedByOtherOnline}
                       >
                         {opt.icon}
                         <span>{opt.label}</span>
@@ -300,7 +310,7 @@ export const SeatBar: React.FC<SeatBarProps> = ({
                             type="button"
                             className="btn-xs btn-ghost"
                             onClick={() => onReleaseSeat(seat.colorIdx)}
-                            title="退出此座位"
+                            title="退出此座位（保留为人类空席）"
                             disabled={!connected}
                           >
                             <LogOut size={12} />

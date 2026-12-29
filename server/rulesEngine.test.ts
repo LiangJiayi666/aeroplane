@@ -1972,3 +1972,109 @@ test("aiEngine: does not bounce off step-1 roadblock back to launch to farm exit
   const chosen = chooseMasterAiMove(moves, pieces, rules, 0, [], { dice: 3 });
   assert.equal(chosen.pieceIds[0], "red_1", "Should advance track piece instead of bouncing back onto launch");
 });
+
+test("gameTable: seating, 1B multi-seat sync, 2A setup disconnect auto-release, start & restart guards", () => {
+  const errors: string[] = [];
+  const table = new GameTable(
+    {
+      emitState: () => {},
+      emitGameEvents: () => {},
+      emitRulesChanged: () => {},
+      emitError: (_sid, msg) => errors.push(msg)
+    },
+    { persistRules: false, persistHistory: false, rollDice: () => 6 }
+  );
+
+  table.onConnect("s1", "tok1", "玩家甲");
+  table.onConnect("s2", "tok2", "玩家乙");
+  table.onConnect("s3", "tok3", "旁观丙");
+
+  // Configure 1 unclaimed human seat (0) + 3 AI seats (1, 2, 3)
+  table.onSeatSetMode("s1", 0, "human");
+  table.onSeatSetMode("s1", 1, "ai");
+  table.onSeatSetMode("s1", 2, "ai");
+  table.onSeatSetMode("s1", 3, "ai");
+
+  // 1) Unclaimed human seat blocks onGameStart (even with 3 AI seats!)
+  table.onGameStart("s1");
+  assert.equal(table.getState().phase, "setup");
+  assert.ok(errors[errors.length - 1].includes("空置的人类座位"));
+
+  // Claim seat 0 by s1, seat 2 by s2
+  table.onSeatSetMode("s1", 2, "human");
+  table.onSeatClaim("s1", 0);
+  table.onSeatClaim("s2", 2);
+
+  // 2) Online occupied seat cannot be kicked via onSeatSetMode
+  const errKick = errors.length;
+  table.onSeatSetMode("s3", 0, "ai");
+  assert.ok(errors.length > errKick && errors[errors.length - 1].includes("占座"));
+  assert.equal(table.getState().seats[0].mode, "human");
+  assert.equal(table.getState().seats[0].ownerToken, "tok1");
+
+  // 3) 2A: disconnect during setup auto-releases seat back to open human seat
+  table.onSeatReady("s2", true);
+  table.onDisconnect("s2");
+  assert.equal(table.getState().seats[2].mode, "human");
+  assert.equal(table.getState().seats[2].ownerToken, null);
+  assert.equal(table.getState().seats[2].ready, false);
+
+  // 4) Rules & AI config updates clear ready flags
+  table.onSeatReady("s1", true);
+  assert.equal(table.getState().seats[0].ready, true);
+  table.onRulesUpdate("s1", { piecesToWin: 3 });
+  assert.equal(table.getState().seats[0].ready, false);
+  table.onSeatReady("s1", true);
+  table.onSeatSetAiConfig("s1", 1, 75, "defensive");
+  assert.equal(table.getState().seats[0].ready, false);
+
+  // 5) onSeatRelease keeps seat as open human seat & preserves aiStrength/aiStyle
+  table.onSeatSetAiConfig("s1", 0, 50, "aggressive");
+  table.onSeatRelease("s1", 0);
+  assert.equal(table.getState().seats[0].mode, "human");
+  assert.equal(table.getState().seats[0].ownerToken, null);
+  assert.equal(table.getState().seats[0].aiStrength, 50);
+  assert.equal(table.getState().seats[0].aiStyle, "aggressive");
+
+  // 6) 1B: same player claims two seats -> claiming 2nd seat resets ready across both
+  table.onSeatClaim("s1", 0);
+  table.onSeatReady("s1", true);
+  assert.equal(table.getState().seats[0].ready, true);
+  table.onSeatClaim("s1", 2);
+  assert.equal(table.getState().seats[0].ready, false);
+  assert.equal(table.getState().seats[2].ready, false);
+
+  // Releasing seat 2 and switching it to AI while s1 is ready auto-starts cleanly (no deadlock!)
+  table.onSeatRelease("s1", 2);
+  table.onSeatReady("s1", true);
+  assert.equal(table.getState().phase, "setup");
+  table.onSeatSetMode("s1", 2, "ai");
+  assert.equal(table.getState().phase, "playing");
+
+  // 7) Spectator s3 cannot request or respond to restart during active human match
+  const errSpecReq = errors.length;
+  table.onRequestRestart("s3");
+  assert.ok(errors.length > errSpecReq && errors[errors.length - 1].includes("仅参战玩家"));
+  assert.equal(table.getState().phase, "playing");
+
+  // Re-test spectator respond block with two humans
+  table.onRequestRestart("s1");
+  assert.equal(table.getState().phase, "setup");
+  table.onConnect("s2", "tok2", "玩家乙");
+  table.onSeatSetMode("s1", 2, "human");
+  table.onSeatClaim("s2", 2);
+  table.onSeatReady("s1", true);
+  table.onSeatReady("s2", true);
+  assert.equal(table.getState().phase, "playing");
+  table.onRequestRestart("s1");
+  assert.notEqual(table.getState().restartRequest, null);
+  const errSpecResp = errors.length;
+  table.onRespondRestart("s3", true);
+  assert.ok(errors.length > errSpecResp && errors[errors.length - 1].includes("仅参战玩家"));
+  assert.equal(table.getState().phase, "playing");
+  assert.notEqual(table.getState().restartRequest, null);
+
+  // Cleanup timers
+  table.onRespondRestart("s2", true);
+  assert.equal(table.getState().phase, "setup");
+});
