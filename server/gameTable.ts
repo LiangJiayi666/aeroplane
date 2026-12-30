@@ -123,6 +123,8 @@ function estimateBatchDurationMs(events: AnimationEvent[], speed: AnimationSpeed
   return Math.min(12000, Math.max(500, Math.round(total * factor) + 1200));
 }
 
+const MAX_MATCH_LOGS = 2000;
+
 export function rollCryptoDice(): number {
   return randomInt(1, 7);
 }
@@ -175,6 +177,7 @@ export class GameTable {
   private dirtyPresets = false;
   private dirtyMatchHistory = false;
   private notationResetPending = false;
+  private logsResetPending = false;
   private pendingNotationAppends: NotationEntry[] = [];
   private pendingLogAppends: LogEntry[] = [];
 
@@ -376,12 +379,14 @@ export class GameTable {
       kind
     };
     this.logs.push(entry);
-    if (this.logs.length > 80) {
-      this.logs.splice(0, this.logs.length - 80);
+    if (this.logs.length > MAX_MATCH_LOGS) {
+      this.logs.splice(0, this.logs.length - MAX_MATCH_LOGS);
     }
-    this.pendingLogAppends.push({ ...entry });
-    if (this.pendingLogAppends.length > 80) {
-      this.pendingLogAppends.splice(0, this.pendingLogAppends.length - 80);
+    if (!this.logsResetPending) {
+      this.pendingLogAppends.push({ ...entry });
+      if (this.pendingLogAppends.length > MAX_MATCH_LOGS) {
+        this.pendingLogAppends.splice(0, this.pendingLogAppends.length - MAX_MATCH_LOGS);
+      }
     }
   }
 
@@ -520,7 +525,11 @@ export class GameTable {
       wire.notationAppend = this.pendingNotationAppends;
       this.pendingNotationAppends = [];
     }
-    if (this.pendingLogAppends.length > 0) {
+    if (this.logsResetPending) {
+      wire.logs = this.logs.map((l) => ({ ...l }));
+      this.logsResetPending = false;
+      this.pendingLogAppends = [];
+    } else if (this.pendingLogAppends.length > 0) {
       wire.logsAppend = this.pendingLogAppends;
       this.pendingLogAppends = [];
     }
@@ -1180,6 +1189,9 @@ export class GameTable {
     this.notation = [];
     this.notationResetPending = true;
     this.pendingNotationAppends = [];
+    this.logs = [];
+    this.logsResetPending = true;
+    this.pendingLogAppends = [];
     this.currentMatchId = `match_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     this.currentMatchArchived = false;
     this.restartRequest = null;
@@ -1914,6 +1926,9 @@ export class GameTable {
     this.notation = [];
     this.notationResetPending = true;
     this.pendingNotationAppends = [];
+    this.logs = [];
+    this.logsResetPending = true;
+    this.pendingLogAppends = [];
     this.currentMatchId = null;
     this.currentMatchArchived = false;
     this.restartRequest = null;

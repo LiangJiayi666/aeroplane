@@ -57,7 +57,7 @@ function hydrateWireState(wire: WireTableState, prev: TableState | null): TableS
     const seen = new Set(base.map((l) => l.id));
     const fresh = logsAppend.filter((l) => !seen.has(l.id));
     const merged = fresh.length > 0 ? [...base, ...fresh] : base;
-    logs = merged.length > 80 ? merged.slice(merged.length - 80) : merged;
+    logs = merged.length > 2000 ? merged.slice(merged.length - 2000) : merged;
   } else {
     logs = prev?.logs ?? [];
   }

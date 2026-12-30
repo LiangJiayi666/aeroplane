@@ -1860,6 +1860,8 @@ test("gameTable: sends full snapshot on connect and slim delta payloads during g
   const resetState = stateDeltas[stateDeltas.length - 1].state;
   assert.ok(Array.isArray(resetState.matchHistory) && resetState.matchHistory.length === 1);
   assert.deepEqual(resetState.notation, []);
+  assert.ok(Array.isArray(resetState.logs) && resetState.logs.length === 1);
+  assert.equal(resetState.logsAppend, undefined);
 });
 
 test("winEndMode first_winner: breaks equal-goal ties by remaining on-board relStep sum", () => {
@@ -2077,4 +2079,85 @@ test("gameTable: seating, 1B multi-seat sync, 2A setup disconnect auto-release, 
   // Cleanup timers
   table.onRespondRestart("s2", true);
   assert.equal(table.getState().phase, "setup");
+});
+
+test("gameTable: resets logs on new game/restart and preserves more than 80 logs per match", () => {
+  const stateDeltas: WireTableState[] = [];
+  const eventStates: WireTableState[] = [];
+  const table = new GameTable(
+    {
+      emitState: (state) => stateDeltas.push(state),
+      emitGameEvents: (payload) => eventStates.push(payload.state),
+      emitRulesChanged: () => {},
+      emitError: () => {}
+    },
+    { persistRules: false, persistHistory: false, rollDice: () => 1 }
+  );
+
+  table.onConnect("s1", "tok1", "甲");
+  table.onConnect("s2", "tok2", "乙");
+  table.onSeatClaim("s1", 0);
+  table.onSeatClaim("s2", 2);
+  table.onRulesUpdate("s1", {
+    takeoffRolls: [6],
+    startingOnLaunch: 0,
+    tornado: { ...getDefaultPreset().rules.tornado, enabled: false }
+  });
+
+  // Pre-game setup already accumulated multiple logs
+  assert.ok(table.getState().logs.length >= 3);
+
+  eventStates.length = 0;
+  table.onSeatReady("s1", true);
+  table.onSeatReady("s2", true);
+  assert.equal(table.getState().phase, "playing");
+
+  // Starting a game clears prior logs and sends full wire.logs with only the start entry
+  const startState = eventStates[eventStates.length - 1];
+  assert.ok(Array.isArray(startState.logs) && startState.logs.length === 1);
+  assert.ok(startState.logs[0].text.includes("对局开始"));
+  assert.equal(startState.logsAppend, undefined);
+  assert.equal(table.getState().logs.length, 1);
+
+  table.onAnimDone("s1");
+  table.onAnimDone("s2");
+
+  // Accumulate > 80 logs within one match (each roll=1 adds dice + no-move = 2 logs)
+  for (let i = 0; i < 48; i++) {
+    const active = table.getState().activeColorIdx;
+    const sock = active === 0 ? "s1" : "s2";
+    table.onGameRoll(sock);
+    if (table.getState().subPhase === "animating") {
+      table.onAnimDone("s1");
+      table.onAnimDone("s2");
+    }
+  }
+  const midLogs = table.getState().logs;
+  assert.ok(midLogs.length > 80, `Expected >80 logs, got ${midLogs.length}`);
+
+  // Restart clears previous-match logs and emits full wire.logs with just the restart reason
+  stateDeltas.length = 0;
+  table.onRequestRestart("s1");
+  table.onRespondRestart("s2", true);
+  assert.equal(table.getState().phase, "setup");
+  const resetWire = stateDeltas[stateDeltas.length - 1];
+  assert.ok(Array.isArray(resetWire.logs) && resetWire.logs.length === 1);
+  assert.equal(resetWire.logsAppend, undefined);
+  assert.equal(table.getState().logs.length, 1);
+
+  // Starting another match clears the restart log and begins fresh again
+  eventStates.length = 0;
+  table.onSeatReady("s1", true);
+  table.onSeatReady("s2", true);
+  const startState2 = eventStates[eventStates.length - 1];
+  assert.ok(Array.isArray(startState2.logs) && startState2.logs.length === 1);
+  assert.ok(startState2.logs[0].text.includes("对局开始"));
+  assert.equal(startState2.logsAppend, undefined);
+  assert.equal(table.getState().logs.length, 1);
+  table.onAnimDone("s1");
+  table.onAnimDone("s2");
+
+  // Clean up timers
+  table.onRequestRestart("s1");
+  table.onRespondRestart("s2", true);
 });
