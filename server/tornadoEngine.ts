@@ -1,3 +1,4 @@
+import { randomInt } from "node:crypto";
 import {
   getPieceNodeId,
   getValidRingIndicesForColor,
@@ -34,19 +35,37 @@ function nextTornadoId(): string {
   return `tornado_${Date.now().toString(36)}_${tornadoSeq++}`;
 }
 
-function randInt(min: number, max: number, rng: RngFn): number {
+function randInt(min: number, max: number, rng?: RngFn): number {
   const lo = Math.min(min, max);
   const hi = Math.max(min, max);
+  if (!rng) return randomInt(lo, hi + 1);
   return lo + Math.floor(rng() * (hi - lo + 1));
 }
 
-function getDuration(cfg: TornadoConfig, rng: RngFn): number | null {
+function pickIndex(length: number, rng?: RngFn): number {
+  if (!rng) return randomInt(0, length);
+  return Math.floor(rng() * length);
+}
+
+function coinFlip(rng?: RngFn): boolean {
+  if (!rng) return randomInt(0, 2) === 0;
+  return rng() < 0.5;
+}
+
+function rollProbability(percent: number, rng?: RngFn): boolean {
+  if (percent <= 0) return false;
+  if (percent >= 100) return true;
+  if (!rng) return randomInt(0, 100) < percent;
+  return rng() * 100 < percent;
+}
+
+function getDuration(cfg: TornadoConfig, rng?: RngFn): number | null {
   if (cfg.durationMode === "permanent") return null;
   if (cfg.durationMode === "fixed") return Math.max(1, cfg.durationMin);
   return randInt(Math.max(1, cfg.durationMin), Math.max(1, cfg.durationMax), rng);
 }
 
-function getNextSpawnCountdown(cfg: TornadoConfig, rng: RngFn): number | null {
+function getNextSpawnCountdown(cfg: TornadoConfig, rng?: RngFn): number | null {
   if (!cfg.enabled) return null;
   if (cfg.spawnMode === "fixed_rounds") return Math.max(1, cfg.spawnIntervalMin);
   if (cfg.spawnMode === "random_range") {
@@ -69,7 +88,7 @@ function pickSpawnRingIndex(
   cfg: TornadoConfig,
   existingTornados: ActiveTornado[],
   pieces: Piece[],
-  rng: RngFn
+  rng?: RngFn
 ): number | null {
   const used = new Set(existingTornados.map((t) => t.ringIndex));
   const occupied = getOccupiedRingSet(pieces);
@@ -83,13 +102,13 @@ function pickSpawnRingIndex(
   }
 
   if (candidates.length === 0) return null;
-  return candidates[Math.floor(rng() * candidates.length)];
+  return candidates[pickIndex(candidates.length, rng)];
 }
 
 export function initGameTornados(
   cfg: TornadoConfig,
   pieces: Piece[],
-  rng: RngFn = Math.random
+  rng?: RngFn
 ): { tornados: ActiveTornado[]; events: AnimationEvent[]; tracker: TornadoSpawnTracker } {
   const tornados: ActiveTornado[] = [];
   const events: AnimationEvent[] = [];
@@ -135,7 +154,7 @@ function computeDestinationForPiece(
   effect: TornadoConfig["effect"],
   cfg: TornadoConfig,
   currentRingIndex: number,
-  rng: RngFn,
+  rng?: RngFn,
   forcedRingIndex?: number,
   forcedRetreat?: number
 ): { newState: PieceState; newRelStep: number; toNodeId: string } {
@@ -173,7 +192,7 @@ function computeDestinationForPiece(
     const valid = getValidRingIndicesForColor(piece.colorIdx).filter(
       (ri) => ri !== currentRingIndex
     );
-    targetRing = valid[Math.floor(rng() * valid.length)];
+    targetRing = valid[pickIndex(valid.length, rng)];
   }
   const rel = ringIndexToRelStep(piece.colorIdx, targetRing)!;
   return {
@@ -189,7 +208,7 @@ export function resolveTornadoTrigger(
   allPieces: Piece[],
   tornados: ActiveTornado[],
   rules: RulesConfig,
-  rng: RngFn = Math.random,
+  rng?: RngFn,
   chainDepth = 0,
   onLandingCapture?: LandingCaptureHook
 ): AnimationEvent[] {
@@ -223,7 +242,7 @@ export function resolveTornadoTrigger(
         pool = pool.filter((ri) => validSet.has(ri));
       }
       if (pool.length > 0) {
-        sharedRingIndex = pool[Math.floor(rng() * pool.length)];
+        sharedRingIndex = pool[pickIndex(pool.length, rng)];
       }
     } else if (cfg.effect === "retreat_range") {
       sharedRetreat = randInt(Math.max(1, cfg.retreatMin), Math.max(1, cfg.retreatMax), rng);
@@ -330,7 +349,7 @@ export function onRoundAdvance(
   tornados: ActiveTornado[],
   pieces: Piece[],
   tracker: TornadoSpawnTracker,
-  rng: RngFn = Math.random,
+  rng?: RngFn,
   onLandingCapture?: LandingCaptureHook
 ): { tornados: ActiveTornado[]; events: AnimationEvent[]; tracker: TornadoSpawnTracker } {
   const cfg = rules.tornado;
@@ -364,7 +383,7 @@ export function onRoundAdvance(
       if (!stillAlive) continue;
 
       const deltaMag = randInt(1, cfg.driftPerRound, rng);
-      const dir = rng() < 0.5 ? -1 : 1;
+      const dir = coinFlip(rng) ? -1 : 1;
       const usedSet = new Set(tornados.map((item) => item.ringIndex));
       let chosenRing: number | null = null;
 
@@ -435,7 +454,7 @@ export function onRoundAdvance(
         nextTracker.nextSpawnInRounds = cur;
       }
     } else if (cfg.spawnMode === "probability") {
-      shouldSpawn = rng() * 100 < cfg.spawnProbability;
+      shouldSpawn = rollProbability(cfg.spawnProbability, rng);
     }
 
     if (shouldSpawn) {

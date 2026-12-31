@@ -2,6 +2,7 @@ import { randomInt } from "node:crypto";
 import { COLOR_METAS, formatNodeLabel, getPieceNodeId } from "../shared/board.js";
 import type {
   ActiveTornado,
+  AiStyle,
   AnimationEvent,
   AnimationSpeed,
   ColorIdx,
@@ -22,7 +23,8 @@ import type {
   SeatState,
   TablePhase,
   TableState,
-  TurnSubPhase
+  TurnSubPhase,
+  WireTableState
 } from "../shared/types.js";
 import {
   loadMatchHistory,
@@ -37,7 +39,8 @@ import {
   loadLastRules,
   sanitizeRules,
   saveCustomPreset,
-  saveLastRules
+  saveLastRules,
+  type PersistedSeatConfig
 } from "./presetsStore.js";
 import {
   chooseAiMove,
@@ -53,7 +56,8 @@ import {
 } from "./tornadoEngine.js";
 
 export interface TableBroadcaster {
-  emitState: (state: TableState) => void;
+  emitState: (state: WireTableState, excludeSocketId?: string) => void;
+  emitStateTo?: (socketId: string, state: TableState) => void;
   emitGameEvents: (payload: GameEventsPayload) => void;
   emitRulesChanged: (notice: RulesChangedNotice) => void;
   emitError: (socketId: string, message: string) => void;
@@ -119,6 +123,8 @@ function estimateBatchDurationMs(events: AnimationEvent[], speed: AnimationSpeed
   return Math.min(12000, Math.max(500, Math.round(total * factor) + 1200));
 }
 
+const MAX_MATCH_LOGS = 2000;
+
 export function rollCryptoDice(): number {
   return randomInt(1, 7);
 }
@@ -168,6 +174,12 @@ export class GameTable {
   private animBatchSeq = 0;
   private pendingAnimBatchId: number | null = null;
   private logSeq = 1;
+  private dirtyPresets = false;
+  private dirtyMatchHistory = false;
+  private notationResetPending = false;
+  private logsResetPending = false;
+  private pendingNotationAppends: NotationEntry[] = [];
+  private pendingLogAppends: LogEntry[] = [];
 
   constructor(
     broadcaster: TableBroadcaster,
@@ -180,17 +192,45 @@ export class GameTable {
     if (this.persistHistory) {
       this.matchHistory = loadMatchHistory();
     }
-    this.seats = ([0, 1, 2, 3] as ColorIdx[]).map((colorIdx) => ({
-      colorIdx,
-      mode: colorIdx === 0 || colorIdx === 2 ? "human" : "empty",
-      ownerToken: null,
-      ownerName: null,
-      connected: false,
-      ready: false,
-      autoPlay: false
-    }));
-    this.presets = loadAllPresets();
     const remembered = this.persistRules ? loadLastRules() : null;
+    const rememberedSeatByColor = new Map<ColorIdx, PersistedSeatConfig>();
+    if (remembered?.seats) {
+      for (const s of remembered.seats) {
+        rememberedSeatByColor.set(s.colorIdx, s);
+      }
+    }
+    this.seats = ([0, 1, 2, 3] as ColorIdx[]).map((colorIdx) => {
+      const saved = rememberedSeatByColor.get(colorIdx);
+      const mode: SeatMode =
+        saved?.mode ?? (colorIdx === 0 || colorIdx === 2 ? "human" : "empty");
+      const aiStrength = saved?.aiStrength ?? 100;
+      const aiStyle: AiStyle = saved?.aiStyle ?? "balanced";
+      if (mode === "ai") {
+        return {
+          colorIdx,
+          mode,
+          ownerToken: null,
+          ownerName: "电脑 AI",
+          connected: true,
+          ready: true,
+          autoPlay: false,
+          aiStrength,
+          aiStyle
+        };
+      }
+      return {
+        colorIdx,
+        mode,
+        ownerToken: null,
+        ownerName: null,
+        connected: false,
+        ready: false,
+        autoPlay: false,
+        aiStrength,
+        aiStyle
+      };
+    });
+    this.presets = loadAllPresets();
     if (remembered) {
       this.rules = cloneRules(remembered.rules);
       this.activePresetName =
@@ -213,7 +253,13 @@ export class GameTable {
   private persistActiveRules(): void {
     if (!this.persistRules) return;
     try {
-      saveLastRules(this.rules, this.activePresetName);
+      const seatConfigs: PersistedSeatConfig[] = this.seats.map((s) => ({
+        colorIdx: s.colorIdx,
+        mode: s.mode,
+        aiStrength: s.aiStrength ?? 100,
+        aiStyle: s.aiStyle ?? "balanced"
+      }));
+      saveLastRules(this.rules, this.activePresetName, seatConfigs);
     } catch {
       // Never break gameplay on disk write error
     }
@@ -241,7 +287,9 @@ export class GameTable {
       .map((s) => ({
         colorIdx: s.colorIdx,
         mode: s.mode,
-        ownerName: s.mode === "ai" ? "电脑 AI" : s.ownerName || "玩家"
+        ownerName: s.mode === "ai" ? "电脑 AI" : s.ownerName || "玩家",
+        aiStrength: s.aiStrength ?? 100,
+        aiStyle: s.aiStyle ?? "balanced"
       }));
     return {
       matchId:
@@ -269,6 +317,7 @@ export class GameTable {
     if (this.matchHistory.length > 200) {
       this.matchHistory.splice(200);
     }
+    this.dirtyMatchHistory = true;
     this.currentMatchArchived = true;
     if (this.persistHistory) {
       try {
@@ -322,15 +371,22 @@ export class GameTable {
     colorIdx?: ColorIdx,
     kind: LogEntry["kind"] = "info"
   ): void {
-    this.logs.push({
+    const entry: LogEntry = {
       id: `log_${Date.now().toString(36)}_${this.logSeq++}`,
       timestamp: Date.now(),
       text,
       colorIdx,
       kind
-    });
-    if (this.logs.length > 80) {
-      this.logs.splice(0, this.logs.length - 80);
+    };
+    this.logs.push(entry);
+    if (this.logs.length > MAX_MATCH_LOGS) {
+      this.logs.splice(0, this.logs.length - MAX_MATCH_LOGS);
+    }
+    if (!this.logsResetPending) {
+      this.pendingLogAppends.push({ ...entry });
+      if (this.pendingLogAppends.length > MAX_MATCH_LOGS) {
+        this.pendingLogAppends.splice(0, this.pendingLogAppends.length - MAX_MATCH_LOGS);
+      }
     }
   }
 
@@ -367,14 +423,21 @@ export class GameTable {
     }
     const tagSuffix = entry.tags.length > 0 ? ` [${entry.tags.join(" / ")}]` : "";
     const summary = `#${seq} R${entry.round} ${colorName}(${entry.actorName}) 掷${entry.dice}：${body}${tagSuffix}`;
-    this.notation.push({
+    const fullEntry: NotationEntry = {
       ...entry,
       seq,
       timestamp: Date.now(),
       summary
-    });
+    };
+    this.notation.push(fullEntry);
     if (this.notation.length > 2000) {
       this.notation.splice(0, this.notation.length - 2000);
+    }
+    if (!this.notationResetPending) {
+      this.pendingNotationAppends.push({ ...fullEntry, tags: [...fullEntry.tags] });
+      if (this.pendingNotationAppends.length > 2000) {
+        this.pendingNotationAppends.splice(0, this.pendingNotationAppends.length - 2000);
+      }
     }
   }
 
@@ -420,9 +483,62 @@ export class GameTable {
     };
   }
 
-  private broadcastState(): void {
+  private buildWireState(): WireTableState {
+    const wire: WireTableState = {
+      seq: this.stateSeq,
+      phase: this.phase,
+      subPhase: this.subPhase,
+      seats: this.seats.map((s) => ({ ...s })),
+      rules: cloneRules(this.rules),
+      activePresetName: this.activePresetName,
+      pieces: this.pieces.map((p) => ({ ...p })),
+      tornados: this.tornados.map((t) => ({ ...t })),
+      activeColorIdx: this.activeColorIdx,
+      roundNumber: this.roundNumber,
+      lastRoll: this.lastRoll,
+      consecutiveSixes: this.consecutiveSixes,
+      legalMoves: this.legalMoves.map((m) => ({
+        ...m,
+        pieceIds: [...m.pieceIds],
+        previewPath: [...m.previewPath]
+      })),
+      winnerColor: this.winnerColor,
+      rankings: [...this.rankings],
+      gameStartedAt: this.gameStartedAt,
+      restartRequest: this.restartRequest ? { ...this.restartRequest } : null,
+      onlineCount: this.getOnlineCount()
+    };
+
+    if (this.dirtyPresets) {
+      wire.presets = this.presets.map((p) => ({ ...p, rules: cloneRules(p.rules) }));
+      this.dirtyPresets = false;
+    }
+    if (this.dirtyMatchHistory) {
+      wire.matchHistory = this.matchHistory.map(toHistorySummary);
+      this.dirtyMatchHistory = false;
+    }
+    if (this.notationResetPending) {
+      wire.notation = this.notation.map((n) => ({ ...n, tags: [...n.tags] }));
+      this.notationResetPending = false;
+      this.pendingNotationAppends = [];
+    } else if (this.pendingNotationAppends.length > 0) {
+      wire.notationAppend = this.pendingNotationAppends;
+      this.pendingNotationAppends = [];
+    }
+    if (this.logsResetPending) {
+      wire.logs = this.logs.map((l) => ({ ...l }));
+      this.logsResetPending = false;
+      this.pendingLogAppends = [];
+    } else if (this.pendingLogAppends.length > 0) {
+      wire.logsAppend = this.pendingLogAppends;
+      this.pendingLogAppends = [];
+    }
+    return wire;
+  }
+
+  private broadcastState(excludeSocketId?: string): void {
     this.stateSeq += 1;
-    this.broadcaster.emitState(this.getState());
+    this.broadcaster.emitState(this.buildWireState(), excludeSocketId);
   }
 
   private broadcastGameEvents(events: AnimationEvent[], batchId?: number): void {
@@ -430,7 +546,7 @@ export class GameTable {
     this.broadcaster.emitGameEvents({
       batchId,
       events,
-      state: this.getState()
+      state: this.buildWireState()
     });
   }
 
@@ -446,10 +562,35 @@ export class GameTable {
     return seat.mode === "ai" || (seat.mode === "human" && Boolean(seat.autoPlay));
   }
 
-  private getActiveSeatColors(): ColorIdx[] {
-    return this.seats
-      .filter((s) => s.mode === "ai" || (s.mode === "human" && s.ownerToken !== null))
-      .map((s) => s.colorIdx);
+  private resetAllHumanReady(excludeToken?: string): boolean {
+    let changed = false;
+    for (const s of this.seats) {
+      if (s.mode === "human" && s.ready && s.ownerToken !== excludeToken) {
+        s.ready = false;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  private checkStartEligibility(): { ok: true } | { ok: false; reason: string } {
+    const humanSeats = this.seats.filter((s) => s.mode === "human");
+    if (humanSeats.some((s) => s.ownerToken === null)) {
+      return { ok: false, reason: "仍有空置的人类座位未入座" };
+    }
+    const activeSeats = this.seats.filter(
+      (s) => s.mode === "ai" || (s.mode === "human" && s.ownerToken !== null)
+    );
+    if (activeSeats.length < 2) {
+      return { ok: false, reason: "至少需要 2 个已配置座位（真人或 AI）才能开始" };
+    }
+    if (humanSeats.some((s) => !s.connected)) {
+      return { ok: false, reason: "有已入座玩家不在线，无法开始" };
+    }
+    if (humanSeats.length > 0 && humanSeats.some((s) => !s.ready)) {
+      return { ok: false, reason: "请等待所有真人玩家点击准备" };
+    }
+    return { ok: true };
   }
 
   private getConnectedHumanTokensOnActiveSeats(): string[] {
@@ -495,7 +636,14 @@ export class GameTable {
       this.addLog(`${playerName} 已重新连接`, undefined, "info");
     }
 
-    this.broadcastState();
+    this.stateSeq += 1;
+    const delta = this.buildWireState();
+    if (this.broadcaster.emitStateTo) {
+      this.broadcaster.emitStateTo(socketId, this.getState());
+      this.broadcaster.emitState(delta, socketId);
+    } else {
+      this.broadcaster.emitState(delta);
+    }
   }
 
   public onDisconnect(socketId: string): void {
@@ -508,14 +656,31 @@ export class GameTable {
       set.delete(socketId);
       if (set.size === 0) {
         this.tokenSockets.delete(session.playerToken);
-        for (const seat of this.seats) {
-          if (seat.ownerToken === session.playerToken) {
-            seat.connected = false;
+        if (this.phase === "setup") {
+          for (const seat of this.seats) {
+            if (seat.mode === "human" && seat.ownerToken === session.playerToken) {
+              seat.ownerToken = null;
+              seat.ownerName = null;
+              seat.connected = false;
+              seat.ready = false;
+              seat.autoPlay = false;
+              this.addLog(
+                `${session.playerName} 离线，已自动释放${COLOR_METAS[seat.colorIdx].name}`,
+                seat.colorIdx,
+                "info"
+              );
+            }
           }
-        }
-        // If someone dropped during animation wait, check if remaining acks complete
-        if (this.phase === "playing" && this.subPhase === "animating") {
-          this.checkAnimCompletion();
+        } else {
+          for (const seat of this.seats) {
+            if (seat.ownerToken === session.playerToken) {
+              seat.connected = false;
+            }
+          }
+          // If someone dropped during animation wait, check if remaining acks complete
+          if (this.phase === "playing" && this.subPhase === "animating") {
+            this.checkAnimCompletion();
+          }
         }
       }
     }
@@ -568,6 +733,14 @@ export class GameTable {
       return;
     }
 
+    // Under 1B, the same player can hold multiple seats; reset ready across all of them so
+    // the player never ends up half-ready / half-unready after claiming an extra seat.
+    for (const s of this.seats) {
+      if (s.mode === "human" && s.ownerToken === session.playerToken) {
+        s.ready = false;
+      }
+    }
+
     seat.mode = "human";
     seat.ownerToken = session.playerToken;
     seat.ownerName = session.playerName;
@@ -576,6 +749,7 @@ export class GameTable {
     seat.autoPlay = false;
 
     this.addLog(`${session.playerName} 认领了${COLOR_METAS[colorIdx].name}`, colorIdx, "info");
+    this.persistActiveRules();
     this.broadcastState();
   }
 
@@ -594,13 +768,14 @@ export class GameTable {
       return;
     }
 
-    seat.mode = "empty";
+    seat.mode = "human";
     seat.ownerToken = null;
     seat.ownerName = null;
     seat.connected = false;
     seat.ready = false;
     seat.autoPlay = false;
     this.addLog(`${session.playerName} 离开了${COLOR_METAS[colorIdx].name}`, colorIdx, "info");
+    this.persistActiveRules();
     this.broadcastState();
   }
 
@@ -617,6 +792,19 @@ export class GameTable {
     }
 
     const seat = this.seats[colorIdx];
+    if (
+      seat.mode === "human" &&
+      seat.ownerToken !== null &&
+      seat.ownerToken !== session.playerToken &&
+      seat.connected
+    ) {
+      this.broadcaster.emitError(
+        socketId,
+        `${COLOR_METAS[colorIdx].name}已被 ${seat.ownerName} 占座，无法更改模式`
+      );
+      return;
+    }
+
     seat.mode = mode;
     seat.autoPlay = false;
     if (mode === "ai" || mode === "empty") {
@@ -630,8 +818,18 @@ export class GameTable {
       seat.ready = false;
     }
 
+    // Reset ready for OTHER human players so lineup changes never ambush them
+    this.resetAllHumanReady(session.playerToken);
+
     const modeLabel = mode === "ai" ? "AI" : mode === "empty" ? "空位" : "真人";
     this.addLog(`${session.playerName} 将${COLOR_METAS[colorIdx].name}设为 ${modeLabel}`, colorIdx, "info");
+    this.persistActiveRules();
+
+    const humanSeats = this.seats.filter((s) => s.mode === "human");
+    if (humanSeats.length > 0 && this.checkStartEligibility().ok) {
+      this.startGameInternal();
+      return;
+    }
     this.broadcastState();
   }
 
@@ -725,6 +923,68 @@ export class GameTable {
     }
   }
 
+  public onSeatSetAiConfig(
+    socketId: string,
+    colorIdx: unknown,
+    rawStrength: unknown,
+    rawStyle: unknown
+  ): void {
+    const session = this.getSession(socketId);
+    if (!session) return;
+    if (this.phase !== "setup") {
+      this.broadcaster.emitError(socketId, "对局进行中无法调整 AI 强度与风格");
+      return;
+    }
+    if (!isColorIdx(colorIdx)) {
+      this.broadcaster.emitError(socketId, "无效的座位颜色");
+      return;
+    }
+
+    const seat = this.seats[colorIdx];
+    if (seat.mode === "empty") {
+      this.broadcaster.emitError(socketId, "空位无法设置 AI 强度");
+      return;
+    }
+    if (seat.mode === "human" && seat.ownerToken !== session.playerToken) {
+      this.broadcaster.emitError(socketId, "只能调整自己座位的托管 AI 设置");
+      return;
+    }
+
+    let changed = false;
+    if (rawStrength !== undefined) {
+      const n = Number(rawStrength);
+      if (Number.isFinite(n)) {
+        const clamped = Math.max(25, Math.min(100, Math.round(n)));
+        if ((seat.aiStrength ?? 100) !== clamped) {
+          seat.aiStrength = clamped;
+          changed = true;
+        }
+      }
+    }
+    if (rawStyle === "balanced" || rawStyle === "aggressive" || rawStyle === "defensive") {
+      if ((seat.aiStyle ?? "balanced") !== rawStyle) {
+        seat.aiStyle = rawStyle;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+
+    const styleNames: Record<AiStyle, string> = {
+      balanced: "均衡",
+      aggressive: "进攻",
+      defensive: "稳健"
+    };
+    const roleLabel = seat.mode === "human" ? "托管 AI" : " AI";
+    this.resetAllHumanReady();
+    this.addLog(
+      `${session.playerName} 将${COLOR_METAS[colorIdx].name}${roleLabel} 设为 大师 ${seat.aiStrength ?? 100}% · ${styleNames[seat.aiStyle ?? "balanced"]}`,
+      colorIdx,
+      "info"
+    );
+    this.persistActiveRules();
+    this.broadcastState();
+  }
+
   public onSeatReady(socketId: string, ready: unknown): void {
     const session = this.getSession(socketId);
     if (!session) return;
@@ -742,17 +1002,7 @@ export class GameTable {
       seat.ready = isReady;
     }
 
-    // Auto-start when >= 2 active seats exist, no unclaimed human seats remain,
-    // and every claimed human seat is ready.
-    const activeColors = this.getActiveSeatColors();
-    const humanSeats = this.seats.filter((s) => s.mode === "human");
-    const hasUnclaimedHuman = humanSeats.some((s) => s.ownerToken === null);
-    const allHumansReady =
-      humanSeats.length > 0 &&
-      !hasUnclaimedHuman &&
-      humanSeats.every((s) => s.ready);
-
-    if (isReady && activeColors.length >= 2 && allHumansReady) {
+    if (isReady && this.checkStartEligibility().ok) {
       this.startGameInternal();
       return;
     }
@@ -785,6 +1035,7 @@ export class GameTable {
         ? summary.trim().slice(0, 80)
         : "调整了自定义规则";
 
+    this.resetAllHumanReady();
     this.addLog(`${session.playerName}：${text}`, undefined, "rule");
     this.persistActiveRules();
     this.emitRulesChanged(session.playerName, text);
@@ -808,6 +1059,7 @@ export class GameTable {
     this.rules = cloneRules(preset.rules);
     this.activePresetName = preset.name;
     const summary = `切换预设为「${preset.name}」`;
+    this.resetAllHumanReady();
     this.addLog(`${session.playerName}${summary}`, undefined, "rule");
     this.persistActiveRules();
     this.emitRulesChanged(session.playerName, summary);
@@ -828,6 +1080,7 @@ export class GameTable {
     try {
       const saved = saveCustomPreset(name, this.rules, description);
       this.presets = loadAllPresets();
+      this.dirtyPresets = true;
       this.activePresetName = saved.name;
       const summary = `保存自定义预设「${saved.name}」`;
       this.addLog(`${session.playerName}${summary}`, undefined, "rule");
@@ -854,6 +1107,7 @@ export class GameTable {
         return;
       }
       this.presets = loadAllPresets();
+      this.dirtyPresets = true;
       if (this.activePresetName === name) {
         this.activePresetName = null;
         this.persistActiveRules();
@@ -878,22 +1132,29 @@ export class GameTable {
       return;
     }
 
-    const activeSeats = this.seats.filter(
-      (s) => s.mode === "ai" || (s.mode === "human" && s.ownerToken !== null)
-    );
-    if (activeSeats.length < 2) {
-      this.broadcaster.emitError(socketId, "至少需要 2 个已配置座位（真人或 AI）才能开始");
+    const humanSeats = this.seats.filter((s) => s.mode === "human");
+    if (humanSeats.some((s) => s.ownerToken === null)) {
+      this.broadcaster.emitError(socketId, "仍有空置的人类座位未入座");
       return;
     }
 
-    const humanSeats = activeSeats.filter((s) => s.mode === "human");
-    // If there are multiple human seats, require all to be ready
-    if (humanSeats.length >= 2 && humanSeats.some((s) => !s.ready)) {
-      this.broadcaster.emitError(socketId, "请等待所有真人玩家点击准备");
-      return;
+    if (humanSeats.length > 0) {
+      const callerOwned = humanSeats.filter((s) => s.ownerToken === session.playerToken);
+      if (callerOwned.length === 0) {
+        this.broadcaster.emitError(socketId, "请先入座再开始对局");
+        return;
+      }
+      if (callerOwned.length === humanSeats.length) {
+        for (const seat of callerOwned) {
+          seat.ready = true;
+        }
+      }
     }
-    if (humanSeats.length === 1 && humanSeats[0].ownerToken === session.playerToken) {
-      humanSeats[0].ready = true;
+
+    const eligibility = this.checkStartEligibility();
+    if (!eligibility.ok) {
+      this.broadcaster.emitError(socketId, eligibility.reason);
+      return;
     }
 
     this.startGameInternal();
@@ -926,6 +1187,11 @@ export class GameTable {
     this.rankings = [];
     this.gameStartedAt = Date.now();
     this.notation = [];
+    this.notationResetPending = true;
+    this.pendingNotationAppends = [];
+    this.logs = [];
+    this.logsResetPending = true;
+    this.pendingLogAppends = [];
     this.currentMatchId = `match_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     this.currentMatchArchived = false;
     this.restartRequest = null;
@@ -1247,10 +1513,27 @@ export class GameTable {
       const remaining = this.activeColors.filter((c) => !this.rankings.includes(c));
 
       if (this.rules.winEndMode === "first_winner" || remaining.length <= 1) {
+        const scoreColor = (c: ColorIdx) => {
+          let goals = 0;
+          let progress = 0;
+          let launched = 0;
+          for (const p of this.pieces) {
+            if (p.colorIdx !== c) continue;
+            if (p.state === "goal") {
+              goals += 1;
+            } else if (p.state !== "hangar") {
+              launched += 1;
+              progress += Math.max(0, p.relStep);
+            }
+          }
+          return { goals, progress, launched };
+        };
         const sortedRemaining = [...remaining].sort((a, b) => {
-          const ga = this.pieces.filter((p) => p.colorIdx === a && p.state === "goal").length;
-          const gb = this.pieces.filter((p) => p.colorIdx === b && p.state === "goal").length;
-          return gb - ga;
+          const sa = scoreColor(a);
+          const sb = scoreColor(b);
+          if (sb.goals !== sa.goals) return sb.goals - sa.goals;
+          if (sb.progress !== sa.progress) return sb.progress - sa.progress;
+          return sb.launched - sa.launched;
         });
         this.rankings = [...this.rankings, ...sortedRemaining];
         this.winnerColor = this.rankings[0];
@@ -1373,7 +1656,7 @@ export class GameTable {
               this.tornados,
               this.pieces,
               this.tornadoTracker,
-              Math.random,
+              undefined,
               (moved, all, r) => resolveCombatOnTrack(moved, all, r).events
             );
             this.tornados = adv.tornados;
@@ -1540,7 +1823,17 @@ export class GameTable {
           this.legalMoves,
           this.pieces,
           this.rules,
-          this.activeColorIdx
+          this.activeColorIdx,
+          this.tornados,
+          {
+            dice: this.lastRoll ?? undefined,
+            consecutiveSixes: this.consecutiveSixes,
+            lastMovedPieceId: this.lastMovedPieceIdByColor.get(this.activeColorIdx) ?? null,
+            activeColors: this.activeColors,
+            rankings: this.rankings,
+            aiStrength: currentSeat.aiStrength ?? 100,
+            aiStyle: currentSeat.aiStyle ?? "balanced"
+          }
         );
         this.performMove(chosen);
       }
@@ -1553,6 +1846,12 @@ export class GameTable {
     const session = this.getSession(socketId);
     if (!session) return;
     if (this.phase === "setup") return;
+
+    const connectedHumans = this.getConnectedHumanTokensOnActiveSeats();
+    if (connectedHumans.length > 0 && !connectedHumans.includes(session.playerToken)) {
+      this.broadcaster.emitError(socketId, "仅参战玩家可发起或响应重开");
+      return;
+    }
 
     if (this.restartRequest !== null) {
       if (this.restartRequest.fromToken === session.playerToken) {
@@ -1584,6 +1883,12 @@ export class GameTable {
   public onRespondRestart(socketId: string, accept: unknown): void {
     const session = this.getSession(socketId);
     if (!session || !this.restartRequest) return;
+
+    const connectedHumans = this.getConnectedHumanTokensOnActiveSeats();
+    if (connectedHumans.length > 0 && !connectedHumans.includes(session.playerToken)) {
+      this.broadcaster.emitError(socketId, "仅参战玩家可发起或响应重开");
+      return;
+    }
 
     const accepted = Boolean(accept);
     if (!accepted && this.restartRequest.fromToken === session.playerToken) {
@@ -1619,6 +1924,11 @@ export class GameTable {
     this.rankings = [];
     this.gameStartedAt = null;
     this.notation = [];
+    this.notationResetPending = true;
+    this.pendingNotationAppends = [];
+    this.logs = [];
+    this.logsResetPending = true;
+    this.pendingLogAppends = [];
     this.currentMatchId = null;
     this.currentMatchArchived = false;
     this.restartRequest = null;

@@ -106,8 +106,15 @@ const io = new SocketIOServer(app.server, {
 });
 
 table = new GameTable({
-  emitState: (state) => {
-    io.emit("table:state", state);
+  emitState: (state, excludeSocketId) => {
+    if (excludeSocketId) {
+      io.except(excludeSocketId).emit("table:state", state);
+    } else {
+      io.emit("table:state", state);
+    }
+  },
+  emitStateTo: (socketId, state) => {
+    io.to(socketId).emit("table:state", state);
   },
   emitGameEvents: (payload) => {
     io.emit("game:events", payload);
@@ -143,6 +150,18 @@ io.on("connection", (socket) => {
   socket.on("seat:setAutoPlay", (payload?: { colorIdx?: unknown; autoPlay?: unknown }) => {
     table.onSeatSetAutoPlay(socket.id, payload?.colorIdx, payload?.autoPlay);
   });
+
+  socket.on(
+    "seat:setAiConfig",
+    (payload?: { colorIdx?: unknown; aiStrength?: unknown; aiStyle?: unknown }) => {
+      table.onSeatSetAiConfig(
+        socket.id,
+        payload?.colorIdx,
+        payload?.aiStrength,
+        payload?.aiStyle
+      );
+    }
+  );
 
   socket.on("seat:ready", (payload?: { ready?: unknown }) => {
     table.onSeatReady(socket.id, payload?.ready);

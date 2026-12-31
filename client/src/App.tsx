@@ -178,6 +178,10 @@ export default function App() {
 
   const mySeatColor: ColorIdx | null = activeMySeat ? activeMySeat.colorIdx : null;
   const viewColor: ColorIdx = mySeatColor ?? 0;
+  const hasConnectedHumans = Boolean(
+    state?.seats.some((s) => s.mode === "human" && s.ownerToken !== null && s.connected)
+  );
+  const canControlRestart = mySeats.length > 0 || !hasConnectedHumans;
 
   const activeSeatObj =
     state && state.activeColorIdx !== null
@@ -231,11 +235,48 @@ export default function App() {
 
       const keyLower = e.key.toLowerCase();
 
-      // R: Rotate board 90 degrees counter-clockwise
+      // Shift+R: Request restart (or accept pending restart invite); R: Rotate board 90° CCW
       if (keyLower === "r") {
+        if (e.shiftKey) {
+          if (
+            connected &&
+            state.phase !== "setup" &&
+            !rulesOpen &&
+            !notationOpen &&
+            canControlRestart
+          ) {
+            e.preventDefault();
+            if (state.restartRequest === null) {
+              actions.requestRestart();
+            } else if (state.restartRequest.fromToken !== playerToken) {
+              actions.respondRestart(true);
+            }
+          }
+          return;
+        }
         e.preventDefault();
         rotateBoardCCW();
         return;
+      }
+
+      // Y / N: Respond to pending restart confirmation modal
+      if (
+        state.restartRequest !== null &&
+        connected &&
+        !rulesOpen &&
+        !notationOpen &&
+        canControlRestart
+      ) {
+        if (keyLower === "y" && state.restartRequest.fromToken !== playerToken) {
+          e.preventDefault();
+          actions.respondRestart(true);
+          return;
+        }
+        if (keyLower === "n") {
+          e.preventDefault();
+          actions.respondRestart(false);
+          return;
+        }
       }
 
       // 1 / 2 / 3 / 4: Command player's own plane #1..#4
@@ -247,10 +288,19 @@ export default function App() {
         const pieceIdx = Number(e.key) - 1;
         const myColorKey = COLOR_METAS[state.activeColorIdx].key;
         const targetPieceId = `${myColorKey}_${pieceIdx}`;
-        const matches = state.legalMoves.filter((m) =>
+        const directMatches = state.legalMoves.filter((m) =>
           m.pieceIds.includes(targetPieceId)
         );
-        if (matches.length === 0) return;
+        if (directMatches.length === 0) return;
+
+        const hasStackMove = directMatches.some(
+          (m) => m.kind === "move_stack" || m.kind === "split_stack"
+        );
+        const matches = hasStackMove
+          ? state.legalMoves.filter(
+              (m) => m.fromNodeId === directMatches[0].fromNodeId
+            )
+          : directMatches;
 
         e.preventDefault();
         soundEngine.unlock();
@@ -277,19 +327,50 @@ export default function App() {
         return;
       }
 
-      // Enter: Confirm whole-stack move on selected stack node
-      if (e.key === "Enter" && isMyTurnToMove && selectedStackNodeId) {
-        const nodeMoves = state.legalMoves.filter(
-          (m) => m.fromNodeId === selectedStackNodeId
-        );
-        const stackMove =
-          nodeMoves.find((m) => m.kind === "move_stack") ?? nodeMoves[0];
-        if (stackMove) {
-          e.preventDefault();
-          soundEngine.unlock();
-          setSelectedStackNodeId(null);
-          setHoveredMoveId(null);
-          actions.chooseMove(stackMove.moveId);
+      // Enter: Accept restart / toggle ready / rematch / confirm whole-stack move
+      if (e.key === "Enter") {
+        if (!rulesOpen && !notationOpen && connected) {
+          if (state.restartRequest !== null) {
+            if (canControlRestart && state.restartRequest.fromToken !== playerToken) {
+              e.preventDefault();
+              actions.respondRestart(true);
+            }
+            return;
+          }
+          if (state.phase === "setup") {
+            e.preventDefault();
+            if (activeMySeat) {
+              actions.setReady(!activeMySeat.ready);
+            } else {
+              const hasHumanSeat = state.seats.some((s) => s.mode === "human");
+              const aiCount = state.seats.filter((s) => s.mode === "ai").length;
+              if (!hasHumanSeat && aiCount >= 2) {
+                actions.startGame();
+              }
+            }
+            return;
+          }
+          if (state.phase === "finished") {
+            if (canControlRestart) {
+              e.preventDefault();
+              actions.requestRestart();
+            }
+            return;
+          }
+        }
+        if (isMyTurnToMove && selectedStackNodeId) {
+          const nodeMoves = state.legalMoves.filter(
+            (m) => m.fromNodeId === selectedStackNodeId
+          );
+          const stackMove =
+            nodeMoves.find((m) => m.kind === "move_stack") ?? nodeMoves[0];
+          if (stackMove) {
+            e.preventDefault();
+            soundEngine.unlock();
+            setSelectedStackNodeId(null);
+            setHoveredMoveId(null);
+            actions.chooseMove(stackMove.moveId);
+          }
         }
         return;
       }
@@ -310,6 +391,43 @@ export default function App() {
         return;
       }
 
+      // Q: Toggle notation drawer
+      if (keyLower === "q" && !e.shiftKey) {
+        e.preventDefault();
+        setNotationOpen((v) => {
+          const next = !v;
+          if (next) setRulesOpen(false);
+          return next;
+        });
+        return;
+      }
+
+      // V: Dismiss winner modal to view final board
+      if (
+        keyLower === "v" &&
+        !e.shiftKey &&
+        state.phase === "finished" &&
+        !isAnimating &&
+        !hideWinnerOverlay &&
+        !rulesOpen &&
+        !notationOpen
+      ) {
+        e.preventDefault();
+        setHideWinnerOverlay(true);
+        return;
+      }
+
+      // G: Toggle rules drawer
+      if (keyLower === "g" && !e.shiftKey) {
+        e.preventDefault();
+        setRulesOpen((v) => {
+          const next = !v;
+          if (next) setNotationOpen(false);
+          return next;
+        });
+        return;
+      }
+
       // F: Toggle fullscreen
       if (keyLower === "f") {
         e.preventDefault();
@@ -317,8 +435,26 @@ export default function App() {
         return;
       }
 
-      // Escape: Close transient selection
+      // Escape: Close drawer / reject or cancel restart modal / clear transient selection
       if (e.key === "Escape") {
+        if (rulesOpen) {
+          setRulesOpen(false);
+          return;
+        }
+        if (notationOpen) {
+          setNotationOpen(false);
+          return;
+        }
+        if (state.restartRequest !== null && connected && canControlRestart) {
+          e.preventDefault();
+          actions.respondRestart(false);
+          return;
+        }
+        if (state.phase === "finished" && !isAnimating && !hideWinnerOverlay) {
+          e.preventDefault();
+          setHideWinnerOverlay(true);
+          return;
+        }
         setSelectedStackNodeId(null);
       }
     };
@@ -330,6 +466,13 @@ export default function App() {
     isMyTurnToMove,
     selectedStackNodeId,
     connected,
+    activeMySeat,
+    canControlRestart,
+    playerToken,
+    rulesOpen,
+    notationOpen,
+    isAnimating,
+    hideWinnerOverlay,
     actions
   ]);
 
@@ -549,6 +692,7 @@ export default function App() {
           >
             <Compass size={14} />
             <span className="hide-xs">旋转视角</span>
+            <kbd className="hdr-kbd hide-xs">R</kbd>
           </button>
 
           {/* Fullscreen toggle */}
@@ -560,6 +704,7 @@ export default function App() {
           >
             {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
             <span className="hide-xs">{isFullscreen ? "退出全屏" : "全屏"}</span>
+            <kbd className="hdr-kbd hide-xs">F</kbd>
           </button>
 
           {/* Audio controls */}
@@ -601,7 +746,7 @@ export default function App() {
                 return next;
               });
             }}
-            title="查看与下载对局棋谱"
+            title="查看与下载对局棋谱 (快捷键 Q)"
           >
             <BookOpen size={14} />
             <span>棋谱</span>
@@ -610,6 +755,7 @@ export default function App() {
             ) : state.matchHistory.length > 0 ? (
               <strong className="hdr-count-badge">{state.matchHistory.length}局</strong>
             ) : null}
+            <kbd className="hdr-kbd hide-xs">Q</kbd>
           </button>
 
           {/* Rules drawer toggle */}
@@ -623,32 +769,35 @@ export default function App() {
                 return next;
               });
             }}
+            title="打开规则设置 (快捷键 G)"
           >
             <SlidersHorizontal size={14} />
             <span>规则</span>
             {state.rules.tornado.enabled && (
               <span className="mini-dot-tornado" title="已启用龙卷风" />
             )}
+            <kbd className="hdr-kbd hide-xs">G</kbd>
           </button>
 
-          {/* Restart button */}
-          {!isSetup && (
+          {/* Restart button (only for seated players or AI-only tables) */}
+          {!isSetup && canControlRestart && (
             <button
               type="button"
               className="hdr-pill hdr-btn hdr-restart"
               onClick={actions.requestRestart}
               disabled={!connected || restartReq !== null}
-              title="申请重新开局"
+              title="申请重新开局 (Shift+R)"
             >
               <RotateCcw size={14} />
               <span className="hide-xs">重开</span>
+              <kbd className="hdr-kbd hide-xs">Shift+R</kbd>
             </button>
           )}
         </div>
       </header>
 
       {/* Main Content */}
-      <main className="main-workspace">
+      <main className={`main-workspace ${isSetup ? "is-setup-lobby" : ""}`}>
         {/* SeatBar only shown during setup; hidden once match starts */}
         {isSetup && (
           <SeatBar
@@ -665,6 +814,7 @@ export default function App() {
             onSetSeatMode={actions.setSeatMode}
             onTakeoverSeat={actions.takeoverSeat}
             onSetAutoPlay={(colorIdx, autoPlay) => actions.setAutoPlay(autoPlay, colorIdx)}
+            onSetSeatAiConfig={actions.setSeatAiConfig}
             onSetReady={actions.setReady}
             onStartGame={actions.startGame}
           />
@@ -693,7 +843,8 @@ export default function App() {
           </div>
         )}
 
-        {/* Board + Right Control Rail */}
+        {/* Board + Right Control Rail (hidden during setup lobby) */}
+        {!isSetup && (
         <div className="table-layout">
           {/* Board Stage */}
           <section className="board-stage" aria-label="飞行棋棋盘">
@@ -797,6 +948,7 @@ export default function App() {
             <EventLog logs={state.logs} />
           </aside>
         </div>
+        )}
       </main>
 
       {/* Rules Drawer */}
@@ -884,9 +1036,11 @@ export default function App() {
                 type="button"
                 className="btn-xs btn-secondary winner-notation-btn"
                 onClick={() => setNotationOpen(true)}
+                title="按 Q 查看/下载棋谱"
               >
                 <BookOpen size={13} />
                 查看 / 下载棋谱 ({state.notation.length} 步)
+                <kbd className="btn-kbd">Q</kbd>
               </button>
             </div>
 
@@ -913,15 +1067,19 @@ export default function App() {
                         type="button"
                         className="btn btn-secondary"
                         onClick={() => setHideWinnerOverlay(true)}
+                        title="按 V 查看棋盘"
                       >
                         查看棋盘
+                        <kbd className="btn-kbd">V</kbd>
                       </button>
                       <button
                         type="button"
                         className="btn btn-ghost"
                         onClick={() => actions.respondRestart(false)}
+                        title="按 Esc / N 取消邀请"
                       >
                         取消邀请
+                        <kbd className="btn-kbd">Esc</kbd>
                       </button>
                     </>
                   ) : (
@@ -930,17 +1088,21 @@ export default function App() {
                         type="button"
                         className="btn btn-secondary"
                         onClick={() => actions.respondRestart(false)}
+                        title="按 Esc / N 拒绝"
                       >
                         <X size={15} />
                         拒绝
+                        <kbd className="btn-kbd">Esc</kbd>
                       </button>
                       <button
                         type="button"
                         className="btn btn-primary"
                         onClick={() => actions.respondRestart(true)}
+                        title="按 Enter / Y 同意重开"
                       >
                         <Check size={15} />
                         同意重开
+                        <kbd className="btn-kbd on-primary">Enter</kbd>
                       </button>
                     </>
                   )}
@@ -952,16 +1114,20 @@ export default function App() {
                   type="button"
                   className="btn btn-secondary"
                   onClick={() => setHideWinnerOverlay(true)}
+                  title="按 Esc 或 V 查看棋盘"
                 >
                   查看棋盘
+                  <kbd className="btn-kbd">Esc</kbd>
                 </button>
                 <button
                   type="button"
                   className="btn btn-primary"
                   onClick={actions.requestRestart}
+                  title="按 Enter 再来一局"
                 >
                   <RotateCcw size={16} />
                   再来一局
+                  <kbd className="btn-kbd on-primary">Enter</kbd>
                 </button>
               </div>
             )}
@@ -1003,8 +1169,10 @@ export default function App() {
                   type="button"
                   className="btn btn-secondary"
                   onClick={() => actions.respondRestart(false)}
+                  title="按 Esc / N 取消申请"
                 >
                   取消申请
+                  <kbd className="btn-kbd">Esc</kbd>
                 </button>
               ) : (
                 <>
@@ -1012,17 +1180,21 @@ export default function App() {
                     type="button"
                     className="btn btn-secondary"
                     onClick={() => actions.respondRestart(false)}
+                    title="按 Esc / N 拒绝"
                   >
                     <X size={15} />
                     拒绝
+                    <kbd className="btn-kbd">Esc</kbd>
                   </button>
                   <button
                     type="button"
                     className="btn btn-primary"
                     onClick={() => actions.respondRestart(true)}
+                    title="按 Enter / Y 同意重开"
                   >
                     <Check size={15} />
                     同意重开
+                    <kbd className="btn-kbd on-primary">Enter</kbd>
                   </button>
                 </>
               )}

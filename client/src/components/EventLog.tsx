@@ -40,8 +40,9 @@ function LogIcon({ kind }: { kind?: LogEntry["kind"] }) {
   }
 }
 
-export const EventLog: React.FC<EventLogProps> = ({ logs, className }) => {
+export const EventLog: React.FC<EventLogProps> = React.memo(({ logs, className }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const lastLogId = logs.length > 0 ? logs[logs.length - 1].id : "";
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -51,7 +52,7 @@ export const EventLog: React.FC<EventLogProps> = ({ logs, className }) => {
     if (distFromBottom < 120 || logs.length <= 12) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [logs.length]);
+  }, [logs.length, lastLogId]);
 
   return (
     <section className={`panel event-log ${className ?? ""}`} aria-label="对局记录">
@@ -102,4 +103,4 @@ export const EventLog: React.FC<EventLogProps> = ({ logs, className }) => {
       </div>
     </section>
   );
-};
+});

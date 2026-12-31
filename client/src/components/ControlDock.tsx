@@ -13,9 +13,11 @@ import {
   RotateCcw,
   Zap,
   X,
-  Bot
+  Bot,
+  Lock
 } from "lucide-react";
 import { COLOR_METAS } from "@shared/board";
+import { formatAiStyleName } from "@shared/rulesFormat";
 import type {
   ActiveTornado,
   ColorIdx,
@@ -196,6 +198,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
     isMyTurnToMove && selectedNodeMoves.length > 1 && (stackMoveOption || splitMoveOption);
 
   // Status banner text
+  const mySeatObj = mySeatColor !== null ? seats[mySeatColor] : null;
   const myRankIdx =
     phase === "playing" && mySeatColor !== null ? rankings.indexOf(mySeatColor) : -1;
   const isMySeatFinished = myRankIdx >= 0;
@@ -393,9 +396,17 @@ export const ControlDock: React.FC<ControlDockProps> = ({
         <div className="plane-grid">
           {myPieces.map((piece) => {
             const st = getPieceStatusLabel(piece);
-            const matchingMoves = isMyTurnToMove
+            const directMoves = isMyTurnToMove
               ? legalMoves.filter((m) => m.pieceIds.includes(piece.id))
               : [];
+            const hasStackMove = directMoves.some(
+              (m) => m.kind === "move_stack" || m.kind === "split_stack"
+            );
+            const matchingMoves = hasStackMove
+              ? legalMoves.filter(
+                  (m) => m.fromNodeId === directMoves[0].fromNodeId
+                )
+              : directMoves;
             const canClick = matchingMoves.length > 0;
             const isHovered =
               hoveredMoveId !== null &&
@@ -430,6 +441,26 @@ export const ControlDock: React.FC<ControlDockProps> = ({
           })}
         </div>
       </div>
+
+      {/* Per-player own autopilot AI config (locked during active matches) */}
+      {phase === "playing" && mySeatObj && !isMySeatFinished && (
+        <div
+          className="dock-autopilot-config is-locked"
+          aria-label="我的托管 AI 配置（对局中已锁定）"
+          title="对局进行中不可修改 AI 水平，重开后可在备战阶段调整"
+        >
+          <span className="dac-label">
+            <Bot size={12} />
+            托管 AI
+          </span>
+          <span className="dac-locked-value">
+            <strong>
+              大师 {mySeatObj.aiStrength ?? 100}% · {formatAiStyleName(mySeatObj.aiStyle)}
+            </strong>
+            <Lock size={11} />
+          </span>
+        </div>
+      )}
 
       {/* Compact 1-row scoreboard (replaces hidden SeatBar during live play) */}
       {phase === "playing" && (
@@ -591,6 +622,15 @@ export const ControlDock: React.FC<ControlDockProps> = ({
                         <RotateCcw size={10} />弹
                       </em>
                     )}
+                    {mv.willStack && (
+                      <em
+                        className="mtag mtag-form-stack"
+                        title={`落点将与友机合并，形成 ${mv.stackResultSize ?? 2} 架新叠子`}
+                      >
+                        <Layers size={10} />
+                        成叠×{mv.stackResultSize ?? 2}
+                      </em>
+                    )}
                     {mv.willGoal && (
                       <em className="mtag mtag-goal">
                         <Trophy size={10} />终
@@ -630,15 +670,6 @@ export const ControlDock: React.FC<ControlDockProps> = ({
           </div>
         </div>
       )}
-
-      {/* Compact Desktop Keyboard Shortcut Bar */}
-      <div className="kbd-shortcut-bar" aria-label="快捷键提示">
-        <span><kbd>Space</kbd> 掷骰</span>
-        <span><kbd>1-4</kbd> 选飞机</span>
-        <span><kbd>S</kbd> 拆叠机</span>
-        <span><kbd>R</kbd> 旋转90°</span>
-        <span><kbd>F</kbd> 全屏</span>
-      </div>
     </section>
   );
 };

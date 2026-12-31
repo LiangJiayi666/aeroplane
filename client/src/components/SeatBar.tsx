@@ -4,6 +4,7 @@ import {
   Bot,
   CircleDashed,
   Check,
+  X,
   LogOut,
   Play,
   WifiOff,
@@ -11,7 +12,7 @@ import {
   ShieldAlert
 } from "lucide-react";
 import { COLOR_METAS } from "@shared/board";
-import type { ColorIdx, Piece, SeatMode, SeatState, TablePhase } from "@shared/types";
+import type { AiStyle, ColorIdx, Piece, SeatMode, SeatState, TablePhase } from "@shared/types";
 
 interface SeatBarProps {
   phase: TablePhase;
@@ -27,6 +28,7 @@ interface SeatBarProps {
   onSetSeatMode: (colorIdx: ColorIdx, mode: SeatMode) => void;
   onTakeoverSeat: (colorIdx: ColorIdx) => void;
   onSetAutoPlay: (colorIdx: ColorIdx, autoPlay: boolean) => void;
+  onSetSeatAiConfig: (colorIdx: ColorIdx, config: { aiStrength?: number; aiStyle?: AiStyle }) => void;
   onSetReady: (ready: boolean) => void;
   onStartGame: () => void;
 }
@@ -51,23 +53,25 @@ export const SeatBar: React.FC<SeatBarProps> = ({
   onSetSeatMode,
   onTakeoverSeat,
   onSetAutoPlay,
+  onSetSeatAiConfig,
   onSetReady,
   onStartGame
 }) => {
   const isSetup = phase === "setup";
 
   const activeSeats = seats.filter((s) => s.mode !== "empty");
-  const mySeat = seats.find((s) => s.mode === "human" && s.ownerToken === playerToken) ?? null;
   const humanSeats = seats.filter((s) => s.mode === "human");
   const claimedHumans = humanSeats.filter((s) => s.ownerToken !== null);
   const allClaimedHumansReady =
     claimedHumans.length === 0 || claimedHumans.every((s) => s.ready);
   const hasUnclaimedHuman = humanSeats.some((s) => s.ownerToken === null);
+  const hasOfflineHuman = claimedHumans.some((s) => !s.connected);
   const canStart =
     connected &&
     isSetup &&
     activeSeats.length >= 2 &&
     !hasUnclaimedHuman &&
+    !hasOfflineHuman &&
     allClaimedHumansReady;
 
   let startHint = "";
@@ -75,6 +79,8 @@ export const SeatBar: React.FC<SeatBarProps> = ({
     startHint = "至少需要 2 个座位启用";
   } else if (hasUnclaimedHuman) {
     startHint = "仍有空置的人类座位未入座";
+  } else if (hasOfflineHuman) {
+    startHint = "有已入座玩家不在线";
   } else if (!allClaimedHumansReady) {
     startHint = "等待已入座玩家点击准备";
   }
@@ -97,6 +103,8 @@ export const SeatBar: React.FC<SeatBarProps> = ({
           const isTurn = !isSetup && activeColorIdx === seat.colorIdx;
           const isOffline =
             seat.mode === "human" && seat.ownerToken !== null && !seat.connected;
+          const isOccupiedByOtherOnline =
+            seat.mode === "human" && seat.ownerToken !== null && !isMine && seat.connected;
           const finishedCount = pieces.filter(
             (p) => p.colorIdx === seat.colorIdx && p.state === "goal"
           ).length;
@@ -132,6 +140,11 @@ export const SeatBar: React.FC<SeatBarProps> = ({
                     <span className="seat-tag tag-primary">主力</span>
                   )}
                   {isMine && <span className="seat-tag tag-me">我</span>}
+                  {isSetup && isMine && (
+                    <span className={`seat-tag ${seat.ready ? "tag-ready" : "tag-unready"}`}>
+                      {seat.ready ? "已准备" : "未准备"}
+                    </span>
+                  )}
                   {rankIdx >= 0 && (
                     <span className="seat-tag tag-rank">第 {rankIdx + 1} 名</span>
                   )}
@@ -149,8 +162,12 @@ export const SeatBar: React.FC<SeatBarProps> = ({
                         type="button"
                         className={`mode-pill ${seat.mode === opt.value ? "active" : ""}`}
                         onClick={() => onSetSeatMode(seat.colorIdx, opt.value)}
-                        title={`切换${meta.name}为${opt.label}`}
-                        disabled={!connected}
+                        title={
+                          isOccupiedByOtherOnline
+                            ? `${meta.name}已被 ${seat.ownerName} 占座`
+                            : `切换${meta.name}为${opt.label}`
+                        }
+                        disabled={!connected || isOccupiedByOtherOnline}
                       >
                         {opt.icon}
                         <span>{opt.label}</span>
@@ -189,18 +206,56 @@ export const SeatBar: React.FC<SeatBarProps> = ({
                 )}
 
                 {seat.mode === "ai" && (
-                  <div className="seat-status-row">
-                    <span className="seat-subtext ai-label">
-                      <Bot size={13} />
-                      智能电脑 · 自动准备
-                    </span>
-                    {isSetup && (
-                      <span className="ready-pill is-ready">
-                        <Check size={11} />
-                        就绪
+                  <>
+                    <div className="seat-status-row">
+                      <span className="seat-subtext ai-label">
+                        <Bot size={13} />
+                        大师 AI · 自动准备
                       </span>
+                      {isSetup && (
+                        <span className="ready-pill is-ready">
+                          <Check size={11} />
+                          就绪
+                        </span>
+                      )}
+                    </div>
+                    {isSetup && (
+                      <div className="seat-ai-config">
+                        <span className="seat-ai-label">强度</span>
+                        <select
+                          className="seat-ai-select"
+                          value={seat.aiStrength ?? 100}
+                          disabled={!connected}
+                          onChange={(e) =>
+                            onSetSeatAiConfig(seat.colorIdx, {
+                              aiStrength: Number(e.target.value)
+                            })
+                          }
+                          aria-label={`${meta.name} AI 强度`}
+                        >
+                          <option value={100}>100% 满血</option>
+                          <option value={75}>75% 高手</option>
+                          <option value={50}>50% 普通</option>
+                          <option value={25}>25% 放松</option>
+                        </select>
+                        <select
+                          className="seat-ai-select"
+                          value={seat.aiStyle ?? "balanced"}
+                          disabled={!connected}
+                          onChange={(e) =>
+                            onSetSeatAiConfig(seat.colorIdx, {
+                              aiStyle: e.target.value as AiStyle
+                            })
+                          }
+                          aria-label={`${meta.name} AI 风格`}
+                        >
+                          <option value="balanced">均衡</option>
+                          <option value="aggressive">进攻</option>
+                          <option value="defensive">稳健</option>
+                        </select>
+                      </div>
                     )}
-                  </div>
+                  </>
                 )}
 
                 {seat.mode === "human" && seat.ownerToken === null && (
@@ -221,6 +276,7 @@ export const SeatBar: React.FC<SeatBarProps> = ({
                 )}
 
                 {seat.mode === "human" && seat.ownerToken !== null && (
+                  <>
                   <div className="seat-status-row">
                     <div className="seat-owner-info">
                       {isOffline ? (
@@ -241,18 +297,20 @@ export const SeatBar: React.FC<SeatBarProps> = ({
                         <>
                           <button
                             type="button"
-                            className={`btn-xs ${seat.ready ? "btn-ready-on" : "btn-ready-off"}`}
+                            className={`btn-xs ${seat.ready ? "btn-ready-cancel" : "btn-ready-go"}`}
                             onClick={() => onSetReady(!seat.ready)}
                             disabled={!connected}
+                            title={seat.ready ? "取消准备状态 (Enter)" : "确认准备开局 (Enter)"}
                           >
-                            <Check size={12} />
-                            {seat.ready ? "已准备" : "准备"}
+                            {seat.ready ? <X size={12} /> : <Check size={12} />}
+                            {seat.ready ? "取消准备" : "点击准备"}
+                            <kbd className={`btn-kbd ${seat.ready ? "" : "on-primary"}`}>Enter</kbd>
                           </button>
                           <button
                             type="button"
                             className="btn-xs btn-ghost"
                             onClick={() => onReleaseSeat(seat.colorIdx)}
-                            title="退出此座位"
+                            title="退出此座位（保留为人类空席）"
                             disabled={!connected}
                           >
                             <LogOut size={12} />
@@ -312,6 +370,46 @@ export const SeatBar: React.FC<SeatBarProps> = ({
                       )}
                     </div>
                   </div>
+                  {isSetup && isMine && (
+                    <div className="seat-ai-config">
+                      <span className="seat-ai-label">
+                        <Bot size={11} />
+                        托管 AI
+                      </span>
+                      <select
+                        className="seat-ai-select"
+                        value={seat.aiStrength ?? 100}
+                        disabled={!connected}
+                        onChange={(e) =>
+                          onSetSeatAiConfig(seat.colorIdx, {
+                            aiStrength: Number(e.target.value)
+                          })
+                        }
+                        aria-label={`${meta.name} 托管 AI 强度`}
+                      >
+                        <option value={100}>100% 满血</option>
+                        <option value={75}>75% 高手</option>
+                        <option value={50}>50% 普通</option>
+                        <option value={25}>25% 放松</option>
+                      </select>
+                      <select
+                        className="seat-ai-select"
+                        value={seat.aiStyle ?? "balanced"}
+                        disabled={!connected}
+                        onChange={(e) =>
+                          onSetSeatAiConfig(seat.colorIdx, {
+                            aiStyle: e.target.value as AiStyle
+                          })
+                        }
+                        aria-label={`${meta.name} 托管 AI 风格`}
+                      >
+                        <option value="balanced">均衡</option>
+                        <option value="aggressive">进攻</option>
+                        <option value="defensive">稳健</option>
+                      </select>
+                    </div>
+                  )}
+                  </>
                 )}
               </div>
             </div>
@@ -327,28 +425,21 @@ export const SeatBar: React.FC<SeatBarProps> = ({
             </span>
             {startHint && <span className="hint-warn"> · {startHint}</span>}
           </div>
-          <div className="seat-start-actions">
-            {mySeat && (
+          {humanSeats.length === 0 && (
+            <div className="seat-start-actions">
               <button
                 type="button"
-                className={`btn btn-sm ${mySeat.ready ? "btn-secondary" : "btn-ready-cta"}`}
-                onClick={() => onSetReady(!mySeat.ready)}
-                disabled={!connected}
+                className="btn btn-sm btn-primary btn-start-game"
+                onClick={onStartGame}
+                disabled={!canStart}
+                title="按 Enter 开始纯 AI 对局"
               >
-                <Check size={15} />
-                {mySeat.ready ? "取消准备" : "我已准备"}
+                <Play size={15} />
+                开始对局
+                <kbd className="btn-kbd on-primary">Enter</kbd>
               </button>
-            )}
-            <button
-              type="button"
-              className="btn btn-sm btn-primary btn-start-game"
-              onClick={onStartGame}
-              disabled={!canStart}
-            >
-              <Play size={15} />
-              开始对局
-            </button>
-          </div>
+            </div>
+          )}
         </div>
       )}
     </section>

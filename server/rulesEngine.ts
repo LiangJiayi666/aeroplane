@@ -15,7 +15,13 @@ import type {
   Piece,
   RulesConfig
 } from "../shared/types.js";
+import {
+  chooseMasterAiMove,
+  type AiMoveContext
+} from "./aiEngine.js";
 import { resolveTornadoTrigger, type RngFn } from "./tornadoEngine.js";
+
+export { chooseMasterAiMove, type AiMoveContext };
 
 export function clonePieces(pieces: Piece[]): Piece[] {
   return pieces.map((p) => ({ ...p }));
@@ -304,7 +310,7 @@ export function executeMove(
   dice: number,
   rules: RulesConfig,
   inputTornados: ActiveTornado[],
-  rng: RngFn = Math.random
+  rng?: RngFn
 ): ExecuteMoveResult {
   const pieces = clonePieces(inputPieces);
   const tornados = cloneTornados(inputTornados);
@@ -733,58 +739,6 @@ function buildPreviewFromEvents(fromNodeId: string, events: AnimationEvent[]): s
   return path;
 }
 
-function detectWillHitTornado(
-  spec: MoveSpec,
-  inputPieces: Piece[],
-  dice: number,
-  rules: RulesConfig,
-  tornados: ActiveTornado[]
-): boolean {
-  if (!rules.tornado.enabled || tornados.length === 0 || spec.kind === "takeoff") return false;
-  const rep = inputPieces.find((p) => p.id === spec.pieceIds[0]);
-  if (!rep) return false;
-  const tornadoSet = new Set(tornados.map((t) => t.ringIndex));
-
-  // Simulate deterministic path (tornado disabled so we see exact ring cells visited)
-  const noTornadoRules: RulesConfig = {
-    ...rules,
-    tornado: { ...rules.tornado, enabled: false }
-  };
-  const sim = executeMove(inputPieces, spec, dice, noTornadoRules, []);
-
-  let curRel = rep.relStep;
-  const colorIdx = rep.colorIdx;
-  const totalStepEvents = sim.events.filter((e) => e.type === "STEP" || e.type === "BOUNCE_STEP");
-
-  for (let i = 0; i < totalStepEvents.length; i++) {
-    const ev = totalStepEvents[i];
-    if (ev.type !== "STEP" && ev.type !== "BOUNCE_STEP") continue;
-    const isLast = i === totalStepEvents.length - 1;
-    // Check ring index from nodeId
-    if (ev.toNodeId.startsWith("ring_")) {
-      const ri = Number(ev.toNodeId.slice(5));
-      if (tornadoSet.has(ri)) {
-        if (rules.tornado.triggerOn === "pass" || isLast) {
-          return true;
-        }
-      }
-    }
-    curRel = ev.type === "STEP" ? curRel + 1 : curRel - 1;
-  }
-
-  for (const ev of sim.events) {
-    if ((ev.type === "JUMP" || ev.type === "FLY") && ev.toNodeId.startsWith("ring_")) {
-      const ri = Number(ev.toNodeId.slice(5));
-      if (tornadoSet.has(ri)) {
-        return true;
-      }
-    }
-  }
-  void curRel;
-  void colorIdx;
-  return false;
-}
-
 export function computeLegalMoves(
   pieces: Piece[],
   colorIdx: ColorIdx,
@@ -854,15 +808,50 @@ export function computeLegalMoves(
     const rep = pieces.find((p) => p.id === spec.pieceIds[0])!;
     const fromNodeId = getPieceNodeId(rep);
 
-    // Run deterministic preview (no tornado RNG) to inspect flags cleanly
-    const noTornadoRules: RulesConfig = {
-      ...rules,
-      tornado: { ...rules.tornado, enabled: false }
-    };
-    const sim = executeMove(pieces, spec, dice, noTornadoRules, []);
-    const willHitTornado = detectWillHitTornado(spec, pieces, dice, rules, tornados);
-    const previewPath = buildPreviewFromEvents(fromNodeId, sim.events);
+    // Run deterministic preview with real tornados and slice strictly before first trigger
+    // so the hover route stops at the tornado tile instead of leaking post-tornado RNG moves.
+    const sim = executeMove(pieces, spec, dice, rules, tornados, () => 0);
+    const firstTornadoIdx = sim.events.findIndex((e) => e.type === "TORNADO_TRIGGER");
+    const willHitTornado = firstTornadoIdx >= 0;
+    const deterministicEvents = willHitTornado
+      ? sim.events.slice(0, firstTornadoIdx)
+      : sim.events;
+    const previewPath = buildPreviewFromEvents(fromNodeId, deterministicEvents);
     const toNodeId = previewPath[previewPath.length - 1] ?? fromNodeId;
+
+    const willJump = deterministicEvents.some((e) => e.type === "JUMP");
+    const willFly = deterministicEvents.some((e) => e.type === "FLY");
+    const willCapture = deterministicEvents.some((e) => e.type === "CAPTURE");
+    const willGoal = deterministicEvents.some((e) => e.type === "PIECE_GOAL");
+    const willBounce = deterministicEvents.some((e) => e.type === "BOUNCE_STEP");
+
+    let willStack = false;
+    let stackResultSize: number | undefined;
+    if (
+      rules.stackEnabled &&
+      !willHitTornado &&
+      spec.kind !== "takeoff" &&
+      toNodeId !== fromNodeId
+    ) {
+      const movingIdSet = new Set(spec.pieceIds);
+      const survivingMoved = sim.pieces.filter(
+        (p) => movingIdSet.has(p.id) && p.state === "track"
+      );
+      if (survivingMoved.length > 0) {
+        const destRing = relStepToRingIndex(colorIdx, survivingMoved[0].relStep);
+        const otherFriendly = sim.pieces.filter(
+          (p) =>
+            !movingIdSet.has(p.id) &&
+            p.colorIdx === colorIdx &&
+            p.state === "track" &&
+            relStepToRingIndex(p.colorIdx, p.relStep) === destRing
+        );
+        if (otherFriendly.length > 0) {
+          willStack = true;
+          stackResultSize = survivingMoved.length + otherFriendly.length;
+        }
+      }
+    }
 
     const tags: string[] = [];
     if (spec.kind === "takeoff") tags.push(`#${rep.pieceIndex + 1} · 起飞`);
@@ -870,12 +859,13 @@ export function computeLegalMoves(
     else if (spec.kind === "split_stack") tags.push("拆机");
     else tags.push(`#${rep.pieceIndex + 1}`);
 
-    if (sim.reachedGoal) tags.push("到终点");
-    if (sim.flew) tags.push("大飞");
-    if (sim.jumped) tags.push("跳跃");
-    if (sim.captured) tags.push("撞子");
-    if (sim.bounced) tags.push("反弹");
+    if (willGoal) tags.push("到终点");
+    if (willFly) tags.push("大飞");
+    if (willJump) tags.push("跳跃");
+    if (willCapture) tags.push("撞子");
+    if (willBounce) tags.push("反弹");
     if (willHitTornado) tags.push("龙卷风");
+    if (willStack) tags.push(`成叠×${stackResultSize ?? 2}`);
 
     options.push({
       moveId: `${spec.kind}_${spec.pieceIds.join("_")}_${idx}`,
@@ -884,12 +874,14 @@ export function computeLegalMoves(
       fromNodeId,
       toNodeId,
       previewPath,
-      willJump: sim.jumped,
-      willFly: sim.flew,
-      willCapture: sim.captured,
-      willGoal: sim.reachedGoal,
+      willJump,
+      willFly,
+      willCapture,
+      willGoal,
       willHitTornado,
-      willBounce: sim.bounced,
+      willBounce,
+      willStack,
+      ...(stackResultSize !== undefined ? { stackResultSize } : {}),
       label: tags.join(" · ")
     });
   }
@@ -901,37 +893,9 @@ export function chooseAiMove(
   moves: LegalMoveOption[],
   pieces: Piece[],
   rules: RulesConfig,
-  _colorIdx: ColorIdx
+  colorIdx: ColorIdx,
+  tornados: ActiveTornado[] = [],
+  context: AiMoveContext = {}
 ): LegalMoveOption {
-  let best = moves[0];
-  let bestScore = -Infinity;
-
-  for (const m of moves) {
-    let score = 0;
-    const rep = pieces.find((p) => p.id === m.pieceIds[0]);
-
-    if (m.willGoal) score += 100;
-    if (m.willFly) score += 60;
-    if (m.willCapture) score += 45;
-    if (m.willJump) score += 35;
-    if (m.kind === "takeoff") score += 30;
-    if (rep && rep.state === "launch") score += 25;
-    if (m.kind === "move_stack" && (m.willGoal || m.willFly || m.willJump || m.willCapture)) {
-      score += 18;
-    }
-    if (m.willBounce) score -= 10;
-    if (m.willHitTornado) {
-      score -= rules.tornado.effect === "back_to_hangar" ? 40 : 15;
-    }
-    if (rep && rep.relStep > 0) {
-      score += rep.relStep * 0.2;
-    }
-
-    if (score > bestScore) {
-      bestScore = score;
-      best = m;
-    }
-  }
-
-  return best;
+  return chooseMasterAiMove(moves, pieces, rules, colorIdx, tornados, context);
 }

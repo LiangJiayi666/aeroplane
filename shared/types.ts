@@ -20,6 +20,8 @@ export type WinEndMode = "first_winner" | "play_until_last";
 
 export type AnimationSpeed = "normal" | "fast";
 
+export type AiStyle = "balanced" | "aggressive" | "defensive";
+
 export type TornadoSpawnMode = "fixed_rounds" | "random_range" | "probability";
 
 export type TornadoDurationMode = "fixed" | "random_range" | "permanent";
@@ -114,6 +116,8 @@ export interface SeatState {
   connected: boolean;
   ready: boolean;
   autoPlay?: boolean;
+  aiStrength?: number;
+  aiStyle?: AiStyle;
 }
 
 export type MoveKind = "takeoff" | "move" | "move_stack" | "split_stack";
@@ -131,6 +135,8 @@ export interface LegalMoveOption {
   willGoal: boolean;
   willHitTornado: boolean;
   willBounce: boolean;
+  willStack: boolean;
+  stackResultSize?: number;
   label: string;
 }
 
@@ -169,6 +175,8 @@ export interface MatchSeatSummary {
   colorIdx: ColorIdx;
   mode: SeatMode;
   ownerName: string;
+  aiStrength?: number;
+  aiStyle?: AiStyle;
 }
 
 export interface MatchHistorySummary {
@@ -241,6 +249,18 @@ export interface TableState {
   onlineCount: number;
 }
 
+export type WireTableState = Omit<
+  TableState,
+  "presets" | "matchHistory" | "notation" | "logs"
+> & {
+  presets?: RulesPreset[];
+  matchHistory?: MatchHistorySummary[];
+  notation?: NotationEntry[];
+  notationAppend?: NotationEntry[];
+  logs?: LogEntry[];
+  logsAppend?: LogEntry[];
+};
+
 export interface RulesChangedNotice {
   byName: string;
   summary: string;
@@ -250,5 +270,5 @@ export interface RulesChangedNotice {
 export interface GameEventsPayload {
   batchId?: number;
   events: AnimationEvent[];
-  state: TableState;
+  state: WireTableState;
 }
